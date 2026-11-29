@@ -123,7 +123,13 @@ jobs:
         env:
           PATCH_BLOCKING: ${{ inputs.expo-patch-drift-blocking }}
         run: |
-          # Same call expo-doctor makes for SDK 54+. Fails closed: anything that is not a clean JSON answer is an error.
+          # Same call expo-doctor makes for SDK 54+, with the same outcome when it prints nothing (see below).
+          sdk_major=$(node -p "require('expo/package.json').version.split('.')[0]")
+          if [ "$sdk_major" -lt 54 ]; then
+            # `expo install --check` has no --json before SDK 54. expo-doctor ran it plainly there and failed on any
+            # non-zero exit, so keep that: no patch/minor split, any mismatch fails.
+            exec npx --no-install expo install --check
+          fi
           out="$RUNNER_TEMP/expo-install-check.json"
           err="$RUNNER_TEMP/expo-install-check.err"
           status=0
@@ -135,11 +141,22 @@ jobs:
           const esc = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
           const clean = (s) => String(s).replace(/[\r\n|]+/g, " "); // one table cell, never a line of its own
           const stop = (msg) => { console.log(`::error title=Expo SDK package versions::${esc(msg)}`); process.exit(1); };
+          const tail = () => console.log(read(errFile).trim().split("\n").slice(-20).join("\n"));
+          const raw = read(outFile).trim();
+          if (!raw) {
+            // expo-doctor passes on empty stdout when the command exited 0 or 1 (it re-throws any other exit, and a
+            // thrown check fails). An unreachable api.expo.dev ends exactly like this: exit 1, ETIMEDOUT on stderr.
+            // Failing would add a red-on-network-blip, so match doctor on 0/1 and make it visible.
+            tail();
+            if (status !== "0" && status !== "1") stop(`'expo install --check --json' printed nothing and exited ${status}; failing closed.`);
+            console.log(`::warning title=Expo SDK package versions NOT checked::'expo install --check --json' printed nothing (exit ${status}), so no versions were compared. expo-doctor passes in this case too. Re-run the job if api.expo.dev was unreachable.`);
+            process.exit(0);
+          }
           let res = null;
-          try { const m = read(outFile).match(/\{[\s\S]*\}/); res = m ? JSON.parse(m[0]) : null; } catch { res = null; }
+          try { const m = raw.match(/\{[\s\S]*\}/); res = m ? JSON.parse(m[0]) : null; } catch { res = null; }
           if (!res || typeof res.upToDate !== "boolean" || !Array.isArray(res.dependencies)) {
-            console.log(read(errFile).trim().split("\n").slice(-20).join("\n"));
-            stop(`'expo install --check --json' gave no usable answer (exit ${status}), so versions could not be checked. Needs Expo SDK 54+; set expo-doctor-blocking: false to opt out.`);
+            tail();
+            stop(`'expo install --check --json' gave an answer that could not be read (exit ${status}); failing closed.`);
           }
           if (res.dependencies.length === 0) {
             if (res.upToDate && status === "0") { console.log("All Expo SDK packages match the expected versions."); process.exit(0); }
