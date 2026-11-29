@@ -1,6 +1,10 @@
 # Reusable CI for Expo / React Native apps. Runs on Linux: bundling iOS does not need a Mac.
-# Steps: setup-node -> npm ci -> tsc --noEmit -> expo-doctor -> expo export per platform.
+# Steps: setup-node -> npm ci -> tsc --noEmit -> expo-doctor -> Expo SDK package versions -> expo export per platform.
 # The export step catches missing/unresolvable modules (the query-string class of bug).
+# Version drift policy: expo-doctor's own "packages match versions required by installed Expo SDK" check compares
+# pins against Expo's live expected list (api.expo.dev sdks/<sdk>/native-modules), so every Expo SDK patch release
+# turned a green repo red with no code change. That one check is skipped inside expo-doctor and re-run in the
+# "Expo SDK package versions" step: major/minor mismatches still fail, patch-only drift is a warning annotation.
 name: expo
 
 on:
@@ -26,6 +30,12 @@ on:
         description: Fail the job when expo-doctor reports problems
         type: boolean
         default: true
+      expo-patch-drift-blocking:
+        description: >-
+          Also fail the job on patch-only drift from the versions the installed Expo SDK expects
+          (default false: reported as a warning). Major/minor mismatches always fail.
+        type: boolean
+        default: false
       platforms:
         description: Space-separated platforms to bundle ("" to skip export)
         type: string
@@ -100,7 +110,84 @@ jobs:
       - name: expo-doctor
         if: inputs.expo-doctor
         continue-on-error: ${{ !inputs.expo-doctor-blocking }}
+        env:
+          # Skips only the dependency-version check (expo-doctor README, "Environment variables"); the other
+          # checks (duplicate native modules, config schema, lockfile, peer deps, ...) still run and still fail.
+          # The next step re-runs that comparison with the major/minor vs patch policy.
+          EXPO_DOCTOR_SKIP_DEPENDENCY_VERSION_CHECK: "1"
         run: npx --yes expo-doctor
+
+      - name: Expo SDK package versions
+        if: inputs.expo-doctor
+        continue-on-error: ${{ !inputs.expo-doctor-blocking }}
+        env:
+          PATCH_BLOCKING: ${{ inputs.expo-patch-drift-blocking }}
+        run: |
+          # Same call expo-doctor makes for SDK 54+, with the same outcome when it prints nothing (see below).
+          sdk_major=$(node -p "require('expo/package.json').version.split('.')[0]")
+          if [ "$sdk_major" -lt 54 ]; then
+            # `expo install --check` has no --json before SDK 54. expo-doctor ran it plainly there and failed on any
+            # non-zero exit, so keep that: no patch/minor split, any mismatch fails.
+            exec npx --no-install expo install --check
+          fi
+          out="$RUNNER_TEMP/expo-install-check.json"
+          err="$RUNNER_TEMP/expo-install-check.err"
+          status=0
+          npx --no-install expo install --check --json >"$out" 2>"$err" || status=$?
+          node - "$out" "$err" "$status" <<'NODE'
+          const fs = require("fs");
+          const [outFile, errFile, status] = process.argv.slice(2);
+          const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+          const esc = (s) => String(s).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+          const clean = (s) => String(s).replace(/[\r\n|]+/g, " "); // one table cell, never a line of its own
+          const stop = (msg) => { console.log(`::error title=Expo SDK package versions::${esc(msg)}`); process.exit(1); };
+          const tail = () => console.log(read(errFile).trim().split("\n").slice(-20).join("\n"));
+          const raw = read(outFile).trim();
+          if (!raw) {
+            // expo-doctor passes on empty stdout when the command exited 0 or 1 (it re-throws any other exit, and a
+            // thrown check fails). An unreachable api.expo.dev ends exactly like this: exit 1, ETIMEDOUT on stderr.
+            // Failing would add a red-on-network-blip, so match doctor on 0/1 and make it visible.
+            tail();
+            if (status !== "0" && status !== "1") stop(`'expo install --check --json' printed nothing and exited ${status}; failing closed.`);
+            console.log(`::warning title=Expo SDK package versions NOT checked::'expo install --check --json' printed nothing (exit ${status}), so no versions were compared. expo-doctor passes in this case too. Re-run the job if api.expo.dev was unreachable.`);
+            process.exit(0);
+          }
+          let res = null;
+          try { const m = raw.match(/\{[\s\S]*\}/); res = m ? JSON.parse(m[0]) : null; } catch { res = null; }
+          if (!res || typeof res.upToDate !== "boolean" || !Array.isArray(res.dependencies)) {
+            tail();
+            stop(`'expo install --check --json' gave an answer that could not be read (exit ${status}); failing closed.`);
+          }
+          if (res.dependencies.length === 0) {
+            if (res.upToDate && status === "0") { console.log("All Expo SDK packages match the expected versions."); process.exit(0); }
+            stop(`'expo install --check --json' reported no packages but upToDate=${res.upToDate}, exit ${status}.`);
+          }
+          // First x.y.z in the string (same idea as semver.coerce; semver itself may not be hoisted in the app).
+          const xyz = (v) => { const m = /(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(v ?? "")); return m ? [m[1], m[2] ?? 0, m[3] ?? 0].map(Number) : null; };
+          const rows = res.dependencies.map((d) => {
+            const e = xyz(d.expectedVersionOrRange), f = xyz(d.actualVersion);
+            let bucket = "unknown";
+            if (e && f) bucket = e[0] !== f[0] ? "major" : e[1] !== f[1] ? "minor" : e[2] !== f[2] ? "patch" : "same-version";
+            return { name: clean(d.packageName), expected: clean(d.expectedVersionOrRange), found: clean(d.actualVersion), bucket };
+          });
+          // Same-version rows (only a prerelease tag differs) pass expo-doctor today, so they stay warnings here.
+          const hard = new Set(["major", "minor", "unknown"]);
+          if (process.env.PATCH_BLOCKING === "true") hard.add("patch");
+          const lines = ["| package | expected | found | drift | effect |", "|---|---|---|---|---|"];
+          let failed = 0;
+          for (const r of rows) {
+            const isHard = hard.has(r.bucket);
+            failed += isHard ? 1 : 0;
+            const what = `${r.name}: expected ${r.expected}, found ${r.found}`;
+            if (isHard) console.log(`::error title=Expo SDK package ${r.bucket} mismatch::${esc(what)}`);
+            else console.log(`::warning title=Expo SDK ${r.bucket} drift (not blocking)::${esc(what + ". Run: npx expo install --fix")}`);
+            lines.push(`| ${r.name} | ${r.expected} | ${r.found} | ${r.bucket} | ${isHard ? "fails CI" : "warning"} |`);
+          }
+          console.log(lines.join("\n"));
+          if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Expo SDK package versions\n\n${lines.join("\n")}\n\nAlign with \`npx expo install --fix\`.\n`);
+          if (failed) stop(`${failed} package(s) differ from the installed Expo SDK's expected versions beyond patch level. Run: npx expo install --fix`);
+          console.log("Only non-blocking drift found; job continues.");
+          NODE
 
       - name: Test
         if: inputs.test-script != ''
