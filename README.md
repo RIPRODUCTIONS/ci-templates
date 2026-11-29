@@ -6,7 +6,7 @@ Reusable GitHub Actions workflows (`workflow_call`) for RIPRODUCTIONS repos.
 |---|---|
 | `node-web.yml` | setup-node -> `npm ci` -> lint -> typecheck -> test -> build (each script optional, `--if-present`) |
 | `pnpm.yml` | same as node-web with pnpm (`--frozen-lockfile`, optional `recursive`) |
-| `expo.yml` | `npm ci` -> `tsc --noEmit` -> `expo-doctor` -> `expo export` for ios + android (Linux) |
+| `expo.yml` | `npm ci` -> `tsc --noEmit` -> `expo-doctor` -> Expo SDK package versions -> `expo export` for ios + android (Linux) |
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
@@ -39,6 +39,22 @@ jobs:
 ```
 
 The required status check name is `<caller job id> / <template job>`, e.g. `ci / node-web`.
+
+## Expo version drift (`expo.yml`)
+
+`expo-doctor` compares your pinned Expo packages with Expo's live expected list for the installed SDK
+(`api.expo.dev`), so a new SDK patch release could turn CI red with no code change. The template now skips only that
+one check inside `expo-doctor` (`EXPO_DOCTOR_SKIP_DEPENDENCY_VERSION_CHECK`, documented in the expo-doctor README) and
+re-runs the same comparison (`npx expo install --check --json`, SDK 54+) in the **Expo SDK package versions** step:
+
+| Drift from the expected version | Result |
+|---|---|
+| major or minor (or a version that cannot be parsed, or no usable answer) | job fails |
+| patch only | warning annotation + job summary table, job passes |
+
+Every other `expo-doctor` check is unchanged and still blocks. Fix drift with `npx expo install --fix`. Set
+`expo-patch-drift-blocking: true` to make patch drift fail too. `expo-doctor-blocking: false` still makes both steps report-only.
+Callers pinned to a commit SHA keep the old behaviour until they bump the pin.
 
 ## Access
 
