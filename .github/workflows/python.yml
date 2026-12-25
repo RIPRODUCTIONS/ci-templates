@@ -60,8 +60,8 @@ on:
         default: ""
       timeout-minutes:
         type: number
-        # 30, not 15: on the shared VPS runner under load, checkout + setup alone has taken ~13 min
-        # and green runs were cancelled at 15 (2026-10-07: focusbuddy #17, adhd #22, wingman-coach #10).
+        description: Time limit for each step's work, in minutes; waiting for a slot on our own runners is not counted
+        # 30, not 15: on a loaded runner checkout + setup alone has taken ~13 min (2026-10-07).
         default: 30
 
 permissions:
@@ -70,7 +70,18 @@ permissions:
 jobs:
   python:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # The limit counts work, not waiting. Our own runners queue a job for a slot inside the job (up to 90 minutes,
+    # sovereign-ops ci-slot-hook.sh, in "Set up runner", before the first step). Each step carries the caller's limit;
+    # the job gets at least 100 minutes more on our own runners (expressions can't add, hence the table, which
+    # rounds up) and the caller's limit unchanged anywhere else, where minutes cost money.
+    timeout-minutes: >-
+      ${{ (contains(inputs.runs-on, 'self-hosted') || contains(inputs.runs-on, '"tower"'))
+      && (inputs.timeout-minutes <= 10 && 110 || inputs.timeout-minutes <= 15 && 115
+      || inputs.timeout-minutes <= 20 && 120 || inputs.timeout-minutes <= 30 && 130
+      || inputs.timeout-minutes <= 45 && 145 || inputs.timeout-minutes <= 60 && 160
+      || inputs.timeout-minutes <= 90 && 190 || inputs.timeout-minutes <= 120 && 220
+      || inputs.timeout-minutes <= 180 && 280 || inputs.timeout-minutes <= 360 && 460 || 1440)
+      || inputs.timeout-minutes }}
     concurrency:
       # python-version is part of the key: a caller that runs a version matrix as two jobs (WingMan
       # ci + ci-py311) otherwise shares one group, and the second cancels the first at 0s.
@@ -82,10 +93,12 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           python-version: ${{ inputs.python-version }}
           # Self-hosted runners keep UV_CACHE_DIR on local disk across jobs, and that dir is shared by
@@ -98,6 +111,7 @@ jobs:
             ${{ inputs.working-directory }}/**/uv.lock
 
       - name: Random port + dummy env
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         env:
           DUMMY_ENV: ${{ inputs.dummy-env }}
         run: |
@@ -112,6 +126,7 @@ jobs:
           done <<< "$DUMMY_ENV"
 
       - name: Install
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         env:
           PYVER: ${{ inputs.python-version }}
           REQS: ${{ inputs.requirements }}
@@ -137,6 +152,7 @@ jobs:
           true
 
       - name: Ruff
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.ruff
         env:
           RUFF_ARGS: ${{ inputs.ruff-args }}
@@ -145,6 +161,7 @@ jobs:
           uvx ruff "${args[@]}"
 
       - name: Smoke import
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.smoke-import != ''
         env:
           MODULES: ${{ inputs.smoke-import }}
@@ -152,6 +169,7 @@ jobs:
           for m in $MODULES; do python -c "import importlib, sys; importlib.import_module(sys.argv[1]); print('ok', sys.argv[1])" "$m"; done
 
       - name: Pytest
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.pytest
         env:
           PYTEST_ARGS: ${{ inputs.pytest-args }}
@@ -167,5 +185,6 @@ jobs:
           exit "$rc"
 
       - name: uv pip check
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.pip-check
         run: uv pip check
