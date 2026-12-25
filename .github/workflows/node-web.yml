@@ -38,8 +38,8 @@ on:
         default: ""
       timeout-minutes:
         type: number
-        # 30, not 15: the VPS host-wide CI slot cap (/opt/ops/ci-slot-hook.sh, 2 slots) makes jobs wait
-        # for a slot inside the job, and that wait counts against this timeout (2026-10-10).
+        description: Time limit for each step's work, in minutes; waiting for a slot on our own runners is not counted
+        # 30, not 15: on a loaded runner checkout + setup alone has taken ~13 min (2026-10-07).
         default: 30
 
 permissions:
@@ -48,7 +48,18 @@ permissions:
 jobs:
   node-web:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # The limit counts work, not waiting. Our own runners queue a job for a slot inside the job (up to 90 minutes,
+    # sovereign-ops ci-slot-hook.sh, in "Set up runner", before the first step). Each step carries the caller's limit;
+    # the job gets at least 100 minutes more on our own runners (expressions can't add, hence the table, which
+    # rounds up) and the caller's limit unchanged anywhere else, where minutes cost money.
+    timeout-minutes: >-
+      ${{ (contains(inputs.runs-on, 'self-hosted') || contains(inputs.runs-on, '"tower"'))
+      && (inputs.timeout-minutes <= 10 && 110 || inputs.timeout-minutes <= 15 && 115
+      || inputs.timeout-minutes <= 20 && 120 || inputs.timeout-minutes <= 30 && 130
+      || inputs.timeout-minutes <= 45 && 145 || inputs.timeout-minutes <= 60 && 160
+      || inputs.timeout-minutes <= 90 && 190 || inputs.timeout-minutes <= 120 && 220
+      || inputs.timeout-minutes <= 180 && 280 || inputs.timeout-minutes <= 360 && 460 || 1440)
+      || inputs.timeout-minutes }}
     concurrency:
       # node-version is part of the key: two jobs that differ only in it must not cancel each other.
       group: ${{ github.workflow }}-${{ github.ref }}-node-web-${{ inputs.working-directory }}-${{ inputs.node-version }}
@@ -59,10 +70,12 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           persist-credentials: false
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           node-version: ${{ inputs.node-version }}
           # setup-node also caches npm by itself when package.json names npm as packageManager; same rule for that.
@@ -74,6 +87,7 @@ jobs:
           cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
 
       - name: Random port + dummy env
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         env:
           DUMMY_ENV: ${{ inputs.dummy-env }}
         run: |
@@ -88,27 +102,32 @@ jobs:
           done <<< "$DUMMY_ENV"
 
       - name: Install
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         run: npm ci --no-audit --no-fund
 
       - name: Lint
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.lint-script != ''
         env:
           SCRIPT: ${{ inputs.lint-script }}
         run: npm run "$SCRIPT" --if-present
 
       - name: Typecheck
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.typecheck-script != ''
         env:
           SCRIPT: ${{ inputs.typecheck-script }}
         run: npm run "$SCRIPT" --if-present
 
       - name: Test
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.test-script != ''
         env:
           SCRIPT: ${{ inputs.test-script }}
         run: npm run "$SCRIPT" --if-present
 
       - name: Build
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.build-script != ''
         env:
           SCRIPT: ${{ inputs.build-script }}

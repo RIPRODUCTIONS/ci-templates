@@ -13,7 +13,7 @@ compatible with all of them: add optional inputs, never rename or remove an inpu
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
-Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30,
+Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30 (see Time limits),
 dependency caching on GitHub-hosted runners only, `concurrency` per ref, directory and (except `security.yml`)
 language version (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` also set a
 random `PORT` and take a `dummy-env` input (newline-separated `KEY=VALUE` placeholders; never put real secrets
@@ -21,6 +21,21 @@ there). No secrets are required.
 
 `security.yml` never blocks. Its warning says either that vulnerabilities were found or that the audit "did not
 complete", in which case nothing was checked.
+
+## Time limits
+
+`timeout-minutes` limits work, not waiting. Our own runners hold a job in "Set up runner" until a slot is free (up to
+90 minutes), and GitHub counts that against the job's limit, so:
+
+| | Each step | Whole job |
+|---|---|---|
+| Our own runners (`runs-on` contains `self-hosted` or `"tower"`) | `timeout-minutes` | at least 100 minutes more |
+| Anything else (GitHub-hosted) | `timeout-minutes` | `timeout-minutes` |
+
+A hanging step is stopped after `timeout-minutes`. GitHub expressions can't add, so the job limit comes from a table
+that rounds up: exactly +100 for 10, 15, 20, 30, 45, 60, 90, 120 and 180 minutes, more for values between them, and
+1440 above 360. A new own-runner label that is neither `self-hosted` nor `tower` must be added to the expression in all
+five templates, or its jobs get the short limit.
 
 ## Caller example
 

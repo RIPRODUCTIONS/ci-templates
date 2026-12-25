@@ -120,6 +120,59 @@ class DummyEnv(unittest.TestCase):
                 self.assertNotIn("not a pair", out)
 
 
+TEMPLATE_NAMES = ("node-web", "pnpm", "python", "expo", "security")
+STEP_LIMIT = "${{ inputs.timeout-minutes }}"
+
+
+def job_limit(name, runs_on, minutes):
+    """Evaluate the job's timeout-minutes expression. GitHub's && and || return an operand, as Python's and/or do."""
+    text = job(name)["timeout-minutes"].strip()
+    assert text.startswith("${{") and text.endswith("}}"), text
+    expr = text[3:-2].replace("&&", " and ").replace("||", " or ")
+    expr = expr.replace("inputs.runs-on", "runs_on").replace("inputs.timeout-minutes", "minutes")
+    # GitHub's contains() on strings ignores case.
+    names = {"runs_on": runs_on, "minutes": minutes, "contains": lambda a, b: b.lower() in a.lower()}
+    return eval(" ".join(expr.split()), {"__builtins__": {}}, names)
+
+
+class TimeLimits(unittest.TestCase):
+    """The limit counts work: every step carries it, and only the job on our own runners allows for the slot wait."""
+
+    OWN = ('["self-hosted","linux","x64"]', '["self-hosted","Linux","X64"]', '["tower"]', '"tower"')
+    HOSTED = ('"ubuntu-latest"', '"ubuntu-24.04"', '"macos-15"', '["windows-latest"]')
+    LONGEST_WAIT = 90  # minutes; MAXWAIT=5400 in sovereign-ops ci-slot-hook.sh
+
+    def test_every_template_is_covered(self):
+        self.assertEqual(sorted(f.stem for f in WORKFLOWS.glob("*.yml")), sorted(TEMPLATE_NAMES))
+
+    def test_every_step_has_the_limit_so_a_hang_is_stopped(self):
+        for name in TEMPLATE_NAMES:
+            for number, s in enumerate(job(name)["steps"]):
+                with self.subTest(template=name, step=s.get("name") or s.get("uses") or number):
+                    self.assertEqual(s.get("timeout-minutes"), STEP_LIMIT)
+
+    def test_job_on_our_own_runners_outlives_the_longest_wait_and_a_full_step(self):
+        for name in TEMPLATE_NAMES:
+            for runs_on in self.OWN:
+                for minutes in (*range(1, 362), 1000):
+                    with self.subTest(template=name, runs_on=runs_on, minutes=minutes):
+                        self.assertGreaterEqual(job_limit(name, runs_on, minutes), minutes + 100)
+                        self.assertGreater(job_limit(name, runs_on, minutes), self.LONGEST_WAIT + minutes)
+
+    def test_common_values_get_exactly_100_more(self):
+        for name in TEMPLATE_NAMES:
+            for minutes in (10, 15, 20, 30, 45, 60, 90, 120, 180):
+                with self.subTest(template=name, minutes=minutes):
+                    self.assertEqual(job_limit(name, '["tower"]', minutes), minutes + 100)
+
+    def test_job_on_github_hosted_runners_is_unchanged(self):
+        for name in TEMPLATE_NAMES:
+            for runs_on in self.HOSTED:
+                for minutes in (1, 10, 30, 45, 360):
+                    with self.subTest(template=name, runs_on=runs_on, minutes=minutes):
+                        self.assertEqual(job_limit(name, runs_on, minutes), minutes)
+
+
 class ReadmeMatchesTemplates(unittest.TestCase):
     def test_default_timeout(self):
         readme = (WORKFLOWS.parent.parent / "README.md").read_text()

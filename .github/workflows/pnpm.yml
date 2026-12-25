@@ -42,8 +42,8 @@ on:
         default: ""
       timeout-minutes:
         type: number
-        # 30, not 15: the VPS host-wide CI slot cap (/opt/ops/ci-slot-hook.sh, 2 slots) makes jobs wait
-        # for a slot inside the job, and that wait counts against this timeout (2026-10-10).
+        description: Time limit for each step's work, in minutes; waiting for a slot on our own runners is not counted
+        # 30, not 15: on a loaded runner checkout + setup alone has taken ~13 min (2026-10-07).
         default: 30
 
 permissions:
@@ -52,7 +52,18 @@ permissions:
 jobs:
   pnpm:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # The limit counts work, not waiting. Our own runners queue a job for a slot inside the job (up to 90 minutes,
+    # sovereign-ops ci-slot-hook.sh, in "Set up runner", before the first step). Each step carries the caller's limit;
+    # the job gets at least 100 minutes more on our own runners (expressions can't add, hence the table, which
+    # rounds up) and the caller's limit unchanged anywhere else, where minutes cost money.
+    timeout-minutes: >-
+      ${{ (contains(inputs.runs-on, 'self-hosted') || contains(inputs.runs-on, '"tower"'))
+      && (inputs.timeout-minutes <= 10 && 110 || inputs.timeout-minutes <= 15 && 115
+      || inputs.timeout-minutes <= 20 && 120 || inputs.timeout-minutes <= 30 && 130
+      || inputs.timeout-minutes <= 45 && 145 || inputs.timeout-minutes <= 60 && 160
+      || inputs.timeout-minutes <= 90 && 190 || inputs.timeout-minutes <= 120 && 220
+      || inputs.timeout-minutes <= 180 && 280 || inputs.timeout-minutes <= 360 && 460 || 1440)
+      || inputs.timeout-minutes }}
     concurrency:
       # node-version is part of the key: two jobs that differ only in it must not cancel each other.
       group: ${{ github.workflow }}-${{ github.ref }}-pnpm-${{ inputs.working-directory }}-${{ inputs.node-version }}
@@ -63,15 +74,18 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           persist-credentials: false
 
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           version: ${{ inputs.pnpm-version }}
           package_json_file: ${{ inputs.working-directory }}/package.json
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         with:
           node-version: ${{ inputs.node-version }}
           # setup-node also caches npm by itself when package.json names npm as packageManager; same rule for that.
@@ -83,6 +97,7 @@ jobs:
           cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
 
       - name: Random port + dummy env
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         env:
           DUMMY_ENV: ${{ inputs.dummy-env }}
         run: |
@@ -97,9 +112,11 @@ jobs:
           done <<< "$DUMMY_ENV"
 
       - name: Install
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         run: pnpm install --frozen-lockfile
 
       - name: Run scripts
+        timeout-minutes: ${{ inputs.timeout-minutes }}
         env:
           RECURSIVE: ${{ inputs.recursive }}
           LINT: ${{ inputs.lint-script }}
