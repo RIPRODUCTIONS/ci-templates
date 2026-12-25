@@ -52,6 +52,8 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ inputs.node-version }}
+          # setup-node also caches npm by itself when package.json names npm as packageManager; same rule for that.
+          package-manager-cache: ${{ runner.environment == 'github-hosted' }}
 
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
@@ -70,7 +72,14 @@ jobs:
           npm audit --omit=dev --audit-level="$LEVEL" > "$RUNNER_TEMP/npm-audit.txt" 2>&1
           rc=$?
           { echo "### npm audit (--omit=dev, level $LEVEL): exit $rc"; echo '```'; tail -n 60 "$RUNNER_TEMP/npm-audit.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          [ "$rc" -ne 0 ] && echo "::warning::npm audit found $LEVEL+ vulnerabilities"
+          if [ "$rc" -ne 0 ]; then
+            # Same exit code for findings and for a broken audit; only findings print a count.
+            if grep -Eq '[1-9][0-9]* .*vulnerabilit(y|ies)' "$RUNNER_TEMP/npm-audit.txt"; then
+              echo "::warning::npm audit found $LEVEL+ vulnerabilities"
+            else
+              echo "::warning::npm audit did not complete (exit $rc); dependencies were NOT checked, see the job summary"
+            fi
+          fi
           exit 0
 
       - name: pnpm audit
@@ -82,7 +91,14 @@ jobs:
           npx --yes pnpm audit --prod --audit-level "$LEVEL" > "$RUNNER_TEMP/pnpm-audit.txt" 2>&1
           rc=$?
           { echo "### pnpm audit (--prod, level $LEVEL): exit $rc"; echo '```'; tail -n 60 "$RUNNER_TEMP/pnpm-audit.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          [ "$rc" -ne 0 ] && echo "::warning::pnpm audit found $LEVEL+ vulnerabilities"
+          if [ "$rc" -ne 0 ]; then
+            # Same exit code for findings and for a broken audit; only findings print a count.
+            if grep -Eq '[1-9][0-9]* .*vulnerabilit(y|ies)' "$RUNNER_TEMP/pnpm-audit.txt"; then
+              echo "::warning::pnpm audit found $LEVEL+ vulnerabilities"
+            else
+              echo "::warning::pnpm audit did not complete (exit $rc); dependencies were NOT checked, see the job summary"
+            fi
+          fi
           exit 0
 
       - name: pip-audit
@@ -97,5 +113,12 @@ jobs:
           uvx pip-audit "${args[@]}" > "$RUNNER_TEMP/pip-audit.txt" 2>&1
           rc=$?
           { echo "### pip-audit: exit $rc"; echo '```'; tail -n 60 "$RUNNER_TEMP/pip-audit.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          [ "$rc" -ne 0 ] && echo "::warning::pip-audit found vulnerabilities"
+          if [ "$rc" -ne 0 ]; then
+            # Same exit code for findings and for a broken audit; only findings print a count.
+            if grep -Eq '[1-9][0-9]* .*vulnerabilit(y|ies)' "$RUNNER_TEMP/pip-audit.txt"; then
+              echo "::warning::pip-audit found vulnerabilities"
+            else
+              echo "::warning::pip-audit did not complete (exit $rc); dependencies were NOT checked, see the job summary"
+            fi
+          fi
           exit 0

@@ -54,7 +54,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-pnpm-${{ inputs.working-directory }}
+      # node-version is part of the key: two jobs that differ only in it must not cancel each other.
+      group: ${{ github.workflow }}-${{ github.ref }}-pnpm-${{ inputs.working-directory }}-${{ inputs.node-version }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     defaults:
       run:
@@ -73,6 +74,8 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ inputs.node-version }}
+          # setup-node also caches npm by itself when package.json names npm as packageManager; same rule for that.
+          package-manager-cache: ${{ runner.environment == 'github-hosted' }}
           # Self-hosted runners keep the package cache on local disk across jobs, shared by every repo's
           # runner, so saving it to the Actions cache uploaded it whole (487 MB at ~280 KB/s home upload;
           # jobs cancelled at the timeout in Post setup-node, 2026-10-13). Cache only on GitHub-hosted.
