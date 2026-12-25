@@ -2,6 +2,9 @@
 
 Reusable GitHub Actions workflows (`workflow_call`) for RIPRODUCTIONS repos.
 
+**Status (2026-12-24):** in use. Callers that reference `@main` get every merge at once, so a change here must stay
+compatible with all of them: add optional inputs, never rename or remove an input or a job.
+
 | Template | Steps |
 |---|---|
 | `node-web.yml` | setup-node -> `npm ci` -> lint -> typecheck -> test -> build (each script optional, `--if-present`) |
@@ -10,10 +13,14 @@ Reusable GitHub Actions workflows (`workflow_call`) for RIPRODUCTIONS repos.
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
-Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 15,
-dependency caching, a random `PORT`, `concurrency` per ref (cancel-in-progress on PRs),
-`permissions: contents: read`, and a `dummy-env` input (newline-separated `KEY=VALUE`
-placeholders; never put real secrets there). No secrets are required.
+Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30,
+dependency caching on GitHub-hosted runners only, `concurrency` per ref, directory and (except `security.yml`)
+language version (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` also set a
+random `PORT` and take a `dummy-env` input (newline-separated `KEY=VALUE` placeholders; never put real secrets
+there). No secrets are required.
+
+`security.yml` never blocks. Its warning says either that vulnerabilities were found or that the audit "did not
+complete", in which case nothing was checked.
 
 ## Caller example
 
@@ -62,4 +69,8 @@ Callers pinned to a commit SHA keep the old behaviour until they bump the pin.
 
 This repo is public so both public and private RIPRODUCTIONS repos can call it. It contains only generic workflow steps — never add secrets or project-specific values here.
 
-Validate changes with `actionlint` before pushing.
+## Check, release, take back
+
+- Check: `scripts/check.sh` runs `actionlint` and the tests in `tests/`. It needs `uv`, and `actionlint` or Go. This repo has no CI of its own, so run it before pushing.
+- Release: merging to `main` is the release; there are no tags.
+- Take back: `git revert` the merge commit on `main`. A single caller can pin an older commit SHA instead of `@main`.
