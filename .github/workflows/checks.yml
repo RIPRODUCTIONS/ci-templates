@@ -110,7 +110,7 @@ jobs:
             first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
             # anything that looks like a shell script: a shell extension, or an interpreter whose name ends in "sh"
             shellish=false
-            if [[ "$f" =~ \.(ba|z|k|mk|c|tc|fi)?sh$ ]] || [[ "$first" =~ ^'#!'.*[/[:space:]][a-z]*sh([[:space:]]|$) ]]; then shellish=true; fi
+            if [[ "$f" =~ \.(ba|z|k|mk|c|tc|fi)?sh$ ]] || [[ "$first" =~ ^'#!'.*[/[:space:]][a-z]*sh[0-9]*([[:space:]]|$) ]]; then shellish=true; fi
             # a line break in such a name could write a workflow command into the log
             if $shellish && [[ "$f" == *[[:cntrl:]]* ]]; then printf '::error::a script name holds a control character: %q\n' "$f"; exit 1; fi
             if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" =~ \.(ba)?sh$ ]] && [[ "$first" != '#!'* ]]; }; then
