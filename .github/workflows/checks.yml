@@ -151,7 +151,7 @@ jobs:
               return next((l["shell"] for l in levels if l and l.get("shell")), None)
 
           def plain(run):
-              """The commands without comments, here-documents and the insides of quotes, ${...}, ${{ ... }} and $(...)."""
+              """The commands without comments, here-documents and the insides of quotes and expansions."""
               run = re.sub(r"\\\n|(?<=\|)[ \t]*\n", " ", run)  # a command that goes on after a "\" or a "|" is one line
               run = re.sub(r"(?s)<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|$)", r"\3", run)
               run = re.sub(r"(?s)\$\{\{.*?\}\}", "…", run)
