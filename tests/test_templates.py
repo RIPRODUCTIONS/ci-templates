@@ -348,7 +348,9 @@ class Pipelines(unittest.TestCase):
 
     def test_a_check_piped_into_tee_fails(self):
         for run in ("run: bash scripts/check.sh 2>&1 | tee check.log", "run: |\n  set -e\n  npm test \\\n    | tee log",
-                    "run: echo go | python3 test.py | tee log", "run: cd x && pytest |& tee log"):
+                    "run: echo go | python3 test.py | tee log", "run: cd x && pytest |& tee log",
+                    "shell: sh\nrun: npm test | tee log", "shell: bash -e {0}\nrun: npm test | tee log",
+                    "run: |\n  # no pipefail here\n  set +o pipefail\n  npm test | tee log", "run: |\n  npm test |\n    tee log"):
             with self.subTest(run=run):
                 done = self.check(run)
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -357,7 +359,8 @@ class Pipelines(unittest.TestCase):
     def test_harmless_uses_do_not_fire(self):
         for run in ('run: echo "v=1" | tee -a "$GITHUB_OUTPUT"', "run: printf '%s' x | tee f", "run: cat a | tee b",
                     "shell: bash\nrun: npm test | tee log", "run: |\n  set -o pipefail\n  npm test | tee log",
-                    "run: npm test || tee log", "run: |\n  # npm test | tee log\n  npm test", "run: npm test | grep ok"):
+                    "run: npm test || tee log",
+                    "shell: bash -eo pipefail {0}\nrun: npm test | tee log", "run: set -e -o pipefail; npm test | tee log", "run: |\n  # npm test | tee log\n  npm test", "run: npm test | grep ok"):
             with self.subTest(run=run):
                 done = self.check(run)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

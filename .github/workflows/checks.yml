@@ -150,11 +150,11 @@ jobs:
               return next((l["shell"] for l in levels if l and l.get("shell")), None)
 
           def hides(run):
-              if "pipefail" in run:
+              code = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+              if re.search(r"(?m)(?:^|;|&&)\s*set\s[^#;\n]*-[A-Za-z]*o\s+pipefail", code):
                   return None
-              for line in run.replace("\\\n", " ").splitlines():
-                  if line.lstrip().startswith("#"):
-                      continue
+              # a command that goes on after a "\" or a "|" is one line
+              for line in re.sub(r"\\\n|(?<=\|)[ \t]*\n", " ", code).splitlines():
                   for found in re.finditer(r"(?<!\|)\|&?\s*tee\b", line):
                       # the pipeline that feeds tee; printing text into it cannot hide anything
                       pipeline = re.split(r"&&|\|\||;|\$\(|[({]|\b(?:then|do|else)\b", line[:found.start()])[-1]
@@ -170,7 +170,9 @@ jobs:
                   if "windows" in str(job.get("runs-on", "")).lower():
                       continue
                   for number, step in enumerate(job.get("steps") or [], 1):
-                      if shell_of(step, (job.get("defaults") or {}).get("run"), (doc.get("defaults") or {}).get("run")):
+                      shell = shell_of(step, (job.get("defaults") or {}).get("run"), (doc.get("defaults") or {}).get("run"))
+                      # only "bash" by name, or a command line that says so, turns pipefail on
+                      if shell and (shell == "bash" or "pipefail" in shell or shell in ("pwsh", "powershell", "python", "cmd")):
                           continue
                       line = hides(str(step.get("run") or ""))
                       if line:
