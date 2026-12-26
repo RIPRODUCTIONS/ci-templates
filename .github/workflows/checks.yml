@@ -1,0 +1,130 @@
+# Reusable checks every repo needs whatever its language: a secret scan of the whole history, and shell lint.
+# The scan fails when it read no commits: it once skipped silently for two weeks on one of our runners.
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'JSON runner spec, e.g. "ubuntu-latest" or ["self-hosted","linux","x64"]'
+        type: string
+        default: '"ubuntu-latest"'
+      shellcheck:
+        description: Lint tracked shell scripts (needs shellcheck on the runner; hosted and tower have it)
+        type: boolean
+        default: true
+      shellcheck-severity:
+        description: error, warning, info or style
+        type: string
+        default: warning
+      timeout-minutes:
+        type: number
+        description: Time limit for each step's work, in minutes; waiting for a slot on our own runners is not counted
+        # 30, not 15: on a loaded runner checkout + setup alone has taken ~13 min (2026-10-07).
+        default: 30
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    # The limit counts work, not waiting; see node-web.yml.
+    timeout-minutes: >-
+      ${{ (contains(inputs.runs-on, 'self-hosted') || contains(inputs.runs-on, '"tower"'))
+      && (inputs.timeout-minutes <= 10 && 110 || inputs.timeout-minutes <= 15 && 115
+      || inputs.timeout-minutes <= 20 && 120 || inputs.timeout-minutes <= 30 && 130
+      || inputs.timeout-minutes <= 45 && 145 || inputs.timeout-minutes <= 60 && 160
+      || inputs.timeout-minutes <= 90 && 190 || inputs.timeout-minutes <= 120 && 220
+      || inputs.timeout-minutes <= 180 && 280 || inputs.timeout-minutes <= 360 && 460 || 1440)
+      || inputs.timeout-minutes }}
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-checks
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Secret scan
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          SHA256_X64: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          SHA256_ARM64: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+        run: |
+          # Everything lives in a folder of this job only: our runners keep files between jobs.
+          dir=$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXX")
+          trap 'rm -rf "$dir"' EXIT
+          case "$(uname -m)" in
+            x86_64) arch=x64; sum=$SHA256_X64 ;;
+            aarch64|arm64) arch=arm64; sum=$SHA256_ARM64 ;;
+            *) echo "::error::no gitleaks build for $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL --retry 3 -o "$dir/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_$arch.tar.gz"
+          echo "$sum  $dir/gitleaks.tar.gz" | sha256sum -c - >/dev/null
+          tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
+          mkdir "$dir/tmp" "$dir/bin"
+          # Our runners keep the checkout between jobs, and with it the refs of earlier pull requests, closed ones
+          # too. gitleaks reads every ref, so drop those: the current commit is HEAD.
+          git for-each-ref --format='delete %(refname)' refs/pull refs/remotes/pull | git update-ref --stdin
+          # A git that is killed says nothing, and gitleaks then exits 0 on what it had read. Make it say so.
+          cat >"$dir/bin/git" <<WRAPPER
+          #!/bin/sh
+          "$(command -v git)" "\$@" || { rc=\$?; echo "git ended with \$rc" >&2; exit "\$rc"; }
+          WRAPPER
+          chmod +x "$dir/bin/git"
+          git log -1 --remerge-diff >/dev/null 2>&1 || { echo "::error::the secret scan needs git 2.36 or newer, this runner has $(git --version)"; exit 1; }
+          if [ "$(git rev-parse --is-shallow-repository)" != false ]; then echo "::error::the checkout is shallow, so the history cannot be scanned"; exit 1; fi
+          # gitleaks reads "git log -p". By default that shows nothing for a merge commit (--remerge-diff shows what a
+          # person changed in it), for binary files or ones marked "-diff" (--text), or for a symlink replaced by a
+          # file (gitleaks' own filter drops type changes). The first two options are gitleaks' defaults.
+          opts="--full-history --all --diff-filter=uxdb --remerge-diff --root --text --no-textconv --no-ext-diff"
+          rc=0
+          PATH="$dir/bin:$PATH" TMPDIR="$dir/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$dir/gitleaks" git --no-banner --no-color --redact --verbose --exit-code 1 --log-opts="$opts" . >"$dir/log" 2>&1 || rc=$?
+          cat "$dir/log"
+          if [ "$rc" -ne 0 ]; then echo "::error::gitleaks failed (exit $rc): a secret in the history, or the scan broke"; exit 1; fi
+          # Anything git writes to stderr becomes an ERR line, and gitleaks still exits 0.
+          if grep -q ' ERR ' "$dir/log"; then echo "::error::git failed or warned during the scan, so not all history may have been read: see the ERR lines above"; exit 1; fi
+          scanned=$(sed -nE 's/.* ([0-9]+) commits scanned.*/\1/p' "$dir/log" | tail -1)
+          if [ -z "$scanned" ] || [ "$scanned" -eq 0 ]; then echo "::error::gitleaks read no commits, so nothing was checked"; exit 1; fi
+
+      - name: Shell syntax and lint
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        if: inputs.shellcheck
+        env:
+          SEVERITY: ${{ inputs.shellcheck-severity }}
+        run: |
+          command -v shellcheck >/dev/null || { echo "::error::shellcheck is not installed on this runner"; exit 1; }
+          files=()
+          skipped=()
+          while IFS= read -r -d '' f; do
+            f="./$f" # a name that starts with "-" must not be read as an option
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+            first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
+            # anything that looks like a shell script: a shell extension, or an interpreter whose name ends in "sh"
+            shellish=false
+            if [[ "$f" =~ \.(ba|z|k|mk|c|tc|fi)?sh$ ]] || [[ "$first" =~ ^'#!'.*[/[:space:]][a-z]*sh([[:space:]]|$) ]]; then shellish=true; fi
+            # a line break in such a name could write a workflow command into the log
+            if $shellish && [[ "$f" == *[[:cntrl:]]* ]]; then printf '::error::a script name holds a control character: %q\n' "$f"; exit 1; fi
+            if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" =~ \.(ba)?sh$ ]] && [[ "$first" != '#!'* ]]; }; then
+              files+=("$f")
+            elif $shellish; then
+              skipped+=("${f#./}")
+            fi
+          done < <(git ls-files -z)
+          for f in "${skipped[@]}"; do echo "::warning::not checked, not a sh, bash or dash script: $f"; done
+          if [ "${#files[@]}" -eq 0 ]; then echo "no shell scripts"; exit 0; fi
+          echo "${#files[@]} shell scripts"
+          bad=0
+          for f in "${files[@]}"; do
+            case "$(head -n 1 "$f")" in *bash*) bash -n "$f" || bad=1 ;; *) sh -n "$f" 2>/dev/null || bash -n "$f" || bad=1 ;; esac
+          done
+          shellcheck -S "$SEVERITY" "${files[@]}" || bad=1
+          exit "$bad"

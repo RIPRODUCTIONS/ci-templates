@@ -11,16 +11,50 @@ compatible with all of them: add optional inputs, never rename or remove an inpu
 | `pnpm.yml` | same as node-web with pnpm (`--frozen-lockfile`, optional `recursive`) |
 | `expo.yml` | `npm ci` -> `tsc --noEmit` -> `expo-doctor` -> Expo SDK package versions -> `expo export` for ios + android (Linux) |
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
+| `checks.yml` | secret scan of the whole history (pinned gitleaks, fails if it read no commits) -> shell syntax + shellcheck |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
 Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30 (see Time limits),
-dependency caching on GitHub-hosted runners only, `concurrency` per ref, directory and (except `security.yml`)
-language version (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` also set a
+dependency caching on GitHub-hosted runners only (`checks.yml` caches nothing), `concurrency` per ref, plus directory and (except `security.yml`)
+language version for the templates that have them (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` and `checks.yml` also set a
 random `PORT` and take a `dummy-env` input (newline-separated `KEY=VALUE` placeholders; never put real secrets
-there). No secrets are required.
+there).
+No secrets are required.
 
 `security.yml` never blocks. Its warning says either that vulnerabilities were found or that the audit "did not
 complete", in which case nothing was checked.
+
+## Using `checks.yml`
+
+| Expect | What to do |
+|---|---|
+| The scan covers the history of every branch and tag: one old finding, also on somebody else's branch, turns every pull request red | Cancel a real key first. Then record a reviewed finding by its fingerprint in `.gitleaksignore`, with a comment saying why |
+| A `.gitleaks.toml`, a `.gitleaksignore` entry or a `gitleaks:allow` comment switches the scan off for what it names, also from inside a pull request | Review changes to these like changes to the check itself |
+| A `.sh` file with no `#!` line fails the lint (SC2148); one whose first line names another shell, such as zsh, is listed as a warning and not checked, with or without an extension. A script name with a control character fails the step. A file without `.sh` or `.bash` is linted when its first line names `sh`, `bash` or `dash` | No `#!` line: add `#!/usr/bin/env bash`, or a `.shellcheckrc` with `shell=bash` |
+| Anything git warns about during the scan turns it red | Fix what the ERR line names, such as a bad line in `.gitattributes` |
+| It needs a Linux runner with `shellcheck` installed | |
+| Unlike the other templates it caches nothing, and has one concurrency group per ref | |
+
+**What the secret scan does not read.** A green tick says nothing about these:
+
+- commit and tag messages, branch names and git notes;
+- what gitleaks' default configuration skips: images, fonts, office documents and PDFs, `.bin`, `.exe` and `.dll` files, lock files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `go.sum` and others), `node_modules`, `vendor` and virtualenv folders, common JavaScript libraries, and files named like `gitleaks.toml`;
+- what is inside compressed files (zip, tar, gzip), in UTF-16 text, in Git LFS objects or in submodules;
+- what a merge of three or more branches at once (an octopus merge) adds by itself;
+- commits reachable only from deleted branches or from other pull requests;
+- a secret that matches none of gitleaks' rules.
+
+It needs git 2.36 or newer on the runner.
+
+Callers on our own runners pin a commit, not `@main`: a change here then reaches them only by a reviewed bump.
+
+```yaml
+jobs:
+  checks:
+    uses: RIPRODUCTIONS/ci-templates/.github/workflows/checks.yml@<commit on main>
+    with:
+      runs-on: '["tower"]'
+```
 
 ## Time limits
 
@@ -35,7 +69,7 @@ complete", in which case nothing was checked.
 A hanging step is stopped after `timeout-minutes`. GitHub expressions can't add, so the job limit comes from a table
 that rounds up: exactly +100 for 10, 15, 20, 30, 45, 60, 90, 120 and 180 minutes, more for values between them, and
 1440 above 360. A new own-runner label that is neither `self-hosted` nor `tower` must be added to the expression in all
-five templates, or its jobs get the short limit.
+six templates, or its jobs get the short limit.
 
 ## Caller example
 
@@ -53,7 +87,7 @@ jobs:
     uses: RIPRODUCTIONS/ci-templates/.github/workflows/node-web.yml@main
     with:
       build-script: ""            # skip a step
-      # runs-on: '["self-hosted","linux","x64"]'
+      # runs-on: '["self-hosted","linux","x64"]'   # on our own runners, also pin a commit instead of @main
       # dummy-env: |
       #   NEXTAUTH_SECRET=ci-dummy
   security:
@@ -86,6 +120,6 @@ This repo is public so both public and private RIPRODUCTIONS repos can call it. 
 
 ## Check, release, take back
 
-- Check: `scripts/check.sh` runs `actionlint` and the tests in `tests/`. It needs `uv`, and `actionlint` or Go. This repo has no CI of its own, so run it before pushing.
+- Check: `scripts/check.sh` runs `actionlint` and the tests in `tests/`. It needs `uv`, and `actionlint` or Go. `.github/workflows/ci.yml` runs it, and `checks.yml`, on every pull request and on `main` (GitHub-hosted: this repo is public).
 - Release: merging to `main` is the release; there are no tags.
 - Take back: `git revert` the merge commit on `main`. A single caller can pin an older commit SHA instead of `@main`.

@@ -5,6 +5,7 @@ with the package managers replaced by stubs, so no network is needed.
 """
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -120,8 +121,9 @@ class DummyEnv(unittest.TestCase):
                 self.assertNotIn("not a pair", out)
 
 
-TEMPLATE_NAMES = ("node-web", "pnpm", "python", "expo", "security")
+TEMPLATE_NAMES = ("node-web", "pnpm", "python", "expo", "security", "checks")
 STEP_LIMIT = "${{ inputs.timeout-minutes }}"
+TEMPLATE_FILES = [f for f in sorted(WORKFLOWS.glob("*.yml")) if f.stem != "ci"]  # ci.yml is this repo's own check
 
 
 def job_limit(name, runs_on, minutes):
@@ -143,7 +145,7 @@ class TimeLimits(unittest.TestCase):
     LONGEST_WAIT = 90  # minutes; MAXWAIT=5400 in sovereign-ops ci-slot-hook.sh
 
     def test_every_template_is_covered(self):
-        self.assertEqual(sorted(f.stem for f in WORKFLOWS.glob("*.yml")), sorted(TEMPLATE_NAMES))
+        self.assertEqual([f.stem for f in TEMPLATE_FILES], sorted(TEMPLATE_NAMES))
 
     def test_every_step_has_the_limit_so_a_hang_is_stopped(self):
         for name in TEMPLATE_NAMES:
@@ -173,10 +175,185 @@ class TimeLimits(unittest.TestCase):
                         self.assertEqual(job_limit(name, runs_on, minutes), minutes)
 
 
+class Checks(unittest.TestCase):
+    """checks.yml on a real repo, with stubs only for the download and the scanner."""
+
+    STUBS = {"curl": 'while [ "$1" != "-o" ]; do shift; done; : >"$2"\n', "sha256sum": "cat >/dev/null\n",
+             # "tar -xzf x -C dir gitleaks": put a scanner there that prints $REPORT and exits $RC
+             "tar": 'printf \'#!/bin/sh\\necho "$REPORT"\\nexit "${RC:-0}"\\n\' >"$4/gitleaks"; chmod +x "$4/gitleaks"\n'}
+
+    GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+    def run_scan(self, report, rc="0", inside=":", refs=(), setup=None, stubs=None):
+        """Run the scan step in a real repo. `inside` is shell the stand-in scanner runs first."""
+        tar = ('printf \'#!/bin/sh\\n%s\\necho "$REPORT"\\nexit "${RC:-0}"\\n\' "$INSIDE" >"$4/gitleaks"; '
+               'chmod +x "$4/gitleaks"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for d in ("bin", "work", "temp"):
+                (root / d).mkdir()
+            for cmd, body in {**self.STUBS, "tar": tar, **(stubs or {})}.items():
+                (root / "bin" / cmd).write_text("#!/bin/sh\n" + body)
+                (root / "bin" / cmd).chmod(0o755)
+            for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "one"],
+                         *(["update-ref", ref, "HEAD"] for ref in refs)):
+                subprocess.run([*self.GIT, *args], cwd=root / "work", check=True)
+            if setup:
+                setup(root / "work")
+            return subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", step("checks", "Secret scan")["run"]], cwd=root / "work",
+                text=True, capture_output=True,
+                env={**os.environ, "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                     "RUNNER_TEMP": str(root / "temp"), "REPORT": report, "RC": rc, "INSIDE": inside,
+                     "GITLEAKS_VERSION": "0", "SHA256_X64": "0", "SHA256_ARM64": "0"})
+
+    def scan(self, report, rc="0", **kw):
+        return self.run_scan(report, rc, **kw).returncode
+
+    def test_a_git_that_dies_without_a_word_fails_the_scan(self):
+        # like gitleaks: whatever git writes to stderr becomes an ERR line, and the exit stays 0
+        inside = 'git config --get no.such.key 2>&1 | sed "s/^/1:00PM ERR /"'
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", inside=inside), 1)
+
+    # like gitleaks: read "git log -p" with the options it was given, or its own defaults
+    READS = ('o="--full-history --all --diff-filter=tuxdb"; for a; do case "$a" in --log-opts=*) o=${a#--log-opts=};; '
+             'esac; done; git log -p -U0 $o | grep -a "^+.*PLANTED" && exit 1')
+
+    def history(self, how):
+        def setup(work):
+            def git(*args, check=True):
+                subprocess.run([*self.GIT, *args], cwd=work, check=check, capture_output=True)
+
+            def commit(name, data):
+                (work / name).write_bytes(data)
+                git("add", "-A")
+                git("commit", "-qm", name)
+
+            git("checkout", "-qB", "main")
+            commit("f", b"one\n")
+            if how == "merge conflict fix":
+                git("checkout", "-qb", "b")
+                commit("f", b"theirs\n")
+                git("checkout", "-q", "main")
+                commit("f", b"ours\n")
+                git("merge", "b", check=False)
+                commit("f", b"PLANTED\n")
+            elif how == "binary file":
+                commit("data", b"\0\1\nPLANTED\n")
+            elif how == "file marked -diff":
+                commit(".gitattributes", b"*.conf -diff\n")
+                commit("a.conf", b"PLANTED\n")
+            elif how == "symlink replaced by a file":
+                os.symlink("nowhere", work / "k")
+                git("add", "-A")
+                git("commit", "-qm", "link")
+                (work / "k").unlink()
+                commit("k", b"PLANTED\n")
+        return setup
+
+    def test_what_plain_git_log_hides_is_read(self):
+        for how in ("merge conflict fix", "binary file", "file marked -diff", "symlink replaced by a file"):
+            with self.subTest(how=how):
+                run = self.run_scan("1:00PM INF 12 commits scanned.", inside=self.READS, setup=self.history(how))
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", inside=self.READS), 0)
+
+    def test_an_old_git_is_named(self):
+        old = f'case "$*" in *remerge-diff*) exit 129;; esac; exec {shutil.which("git")} "$@"\n'
+        run = self.run_scan("1:00PM INF 12 commits scanned.", stubs={"git": old})
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("needs git 2.36 or newer", run.stdout)
+
+    def test_a_shallow_checkout_fails(self):
+        def shallow(work):
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True)
+            (work / ".git" / "shallow").write_text(head)
+        run = self.run_scan("1:00PM INF 12 commits scanned.", setup=shallow)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("shallow", run.stdout)
+
+    def test_refs_of_earlier_pull_requests_are_not_scanned(self):
+        run = self.run_scan("1:00PM INF 12 commits scanned.", inside="git for-each-ref",
+                            refs=("refs/remotes/pull/8/merge", "refs/remotes/origin/main"))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("refs/remotes/pull/8/merge", run.stdout)
+        self.assertIn("refs/remotes/origin/main", run.stdout)
+
+    def test_clean_scan_passes(self):
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned."), 0)
+
+    def test_scan_that_read_nothing_fails(self):
+        self.assertEqual(self.scan("1:00PM INF 0 commits scanned."), 1)
+        self.assertEqual(self.scan("1:00PM WRN skipping"), 1)
+
+    def test_scan_that_broke_off_partway_fails(self):
+        self.assertEqual(self.scan("1:00PM ERR failed to scan Git repository\n1:00PM INF 12 commits scanned."), 1)
+
+    def test_finding_fails(self):
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", rc="1"), 1)
+
+    def lint(self, name, text, stubs=None):
+        script = "git init -q . && git add -A >/dev/null\n" + step("checks", "Shell syntax and lint")["run"]
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as bin_:
+            pathlib.Path(tmp, name).write_text(text)
+            for tool, body in (stubs or {}).items():
+                stub = pathlib.Path(bin_, tool)
+                stub.write_text("#!/bin/sh\n" + body)
+                stub.chmod(0o755)
+            env = {**os.environ, "SEVERITY": "warning", "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}
+            return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp, text=True,
+                                  capture_output=True, env=env)
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
+    def test_reading_the_first_line_never_closes_the_pipe_early(self):
+        # a slow second write fails the step if the reader has already left (seen as "tr: write error")
+        slow = {"tr": "cat >/dev/null; echo '#!/bin/bash'; sleep 0.3; echo more\n"}
+        self.assertEqual(self.lint("ok.sh", "#!/bin/bash\necho hi\n", slow).returncode, 0)
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
+    def test_broken_script_fails_and_good_one_passes(self):
+        self.assertEqual(self.lint("ok.sh", "#!/bin/bash\necho hi\n").returncode, 0)
+        self.assertEqual(self.lint("bad.sh", "#!/bin/bash\nif true; then\n").returncode, 1)
+        # CRLF or a tab after the shell name must not hide a broken script
+        self.assertEqual(self.lint("crlf.sh", "#!/bin/bash\r\nif true; then\r\n").returncode, 1)
+        self.assertEqual(self.lint("tab.sh", "#!/bin/bash\t-e\nif true; then\n").returncode, 1)
+        self.assertEqual(self.lint("-dash.sh", "#!/bin/bash\necho hi\n").returncode, 0)
+        zsh = self.lint("z.sh", "#!/bin/zsh\necho hi\n")
+        self.assertIn("not checked, not a sh, bash or dash script: z.sh", zsh.stdout)
+        self.assertEqual(zsh.returncode, 0)
+        bare = self.lint("runme", "#!/usr/bin/env zsh\necho hi\n")
+        self.assertIn("not checked, not a sh, bash or dash script: runme", bare.stdout)
+        self.assertEqual(bare.returncode, 0)
+        self.assertEqual(self.lint("bad.bash", "if true; then\n").returncode, 1)
+        for name, text in (("tool2", "#!/bin/mksh\necho hi\n"), ("x.zsh", "echo hi\n"), ("py.sh", "#!/usr/bin/python3\n")):
+            other = self.lint(name, text)
+            self.assertIn(f"not checked, not a sh, bash or dash script: {name}", other.stdout)
+            self.assertEqual(other.returncode, 0)
+        forged = self.lint("a\n::error::forged.zsh", "#!/bin/zsh\n")
+        self.assertEqual(forged.returncode, 1)
+        self.assertNotIn("\n::error::forged", forged.stdout)
+        # no .sh name: found by its first line
+        self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
+
+
+class PinnedActions(unittest.TestCase):
+    def test_every_remote_uses_is_a_commit(self):
+        seen = 0
+        for f in WORKFLOWS.glob("*.y*ml"):
+            for j in yaml.safe_load(f.read_text())["jobs"].values():
+                for uses in [j.get("uses")] + [s.get("uses") for s in j.get("steps", [])]:
+                    if not uses or uses.startswith("./"):
+                        continue
+                    seen += 1
+                    with self.subTest(file=f.name, uses=uses):
+                        self.assertRegex(uses, r"@[0-9a-f]{40}$")
+        self.assertGreater(seen, 10)
+
+
 class ReadmeMatchesTemplates(unittest.TestCase):
     def test_default_timeout(self):
         readme = (WORKFLOWS.parent.parent / "README.md").read_text()
-        for f in WORKFLOWS.glob("*.yml"):
+        for f in TEMPLATE_FILES:
             with self.subTest(f.name):
                 doc = yaml.safe_load(f.read_text())
                 inputs = doc[True]["workflow_call"]["inputs"]  # YAML 1.1 reads the key "on" as True
