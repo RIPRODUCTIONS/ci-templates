@@ -212,6 +212,20 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
 
 
+class PinnedActions(unittest.TestCase):
+    def test_every_remote_uses_is_a_commit(self):
+        seen = 0
+        for f in WORKFLOWS.glob("*.yml"):
+            for j in yaml.safe_load(f.read_text())["jobs"].values():
+                for uses in [j.get("uses")] + [s.get("uses") for s in j.get("steps", [])]:
+                    if not uses or uses.startswith("./"):
+                        continue
+                    seen += 1
+                    with self.subTest(file=f.name, uses=uses):
+                        self.assertRegex(uses, r"@[0-9a-f]{40}$")
+        self.assertGreater(seen, 10)
+
+
 class ReadmeMatchesTemplates(unittest.TestCase):
     def test_default_timeout(self):
         readme = (WORKFLOWS.parent.parent / "README.md").read_text()
