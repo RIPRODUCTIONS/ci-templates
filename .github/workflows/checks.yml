@@ -88,7 +88,7 @@ jobs:
           files=()
           while IFS= read -r -d '' f; do
             [ -f "$f" ] && [ ! -L "$f" ] || continue
-            first=$(head -c 128 "$f" | tr -d '\0' | head -n 1)
+            first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
             if [[ "$first" =~ ^'#!'.*[/\ ](ba|da)?sh([\ ]|$) ]] || { [[ "$f" == *.sh ]] && [[ "$first" != '#!'* ]]; }; then files+=("$f"); fi
           done < <(git ls-files -z)
           if [ "${#files[@]}" -eq 0 ]; then echo "no shell scripts"; exit 0; fi
