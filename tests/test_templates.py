@@ -262,6 +262,9 @@ class Checks(unittest.TestCase):
         zsh = self.lint("z.sh", "#!/bin/zsh\necho hi\n")
         self.assertIn("not checked, its first line names another shell: z.sh", zsh.stdout)
         self.assertEqual(zsh.returncode, 0)
+        bare = self.lint("runme", "#!/usr/bin/env zsh\necho hi\n")
+        self.assertIn("not checked, its first line names another shell: runme", bare.stdout)
+        self.assertEqual(bare.returncode, 0)
         self.assertEqual(self.lint("bad.bash", "if true; then\n").returncode, 1)
         # no .sh name: found by its first line
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)

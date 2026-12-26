@@ -104,7 +104,7 @@ jobs:
             first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
             if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" =~ \.(ba)?sh$ ]] && [[ "$first" != '#!'* ]]; }; then
               files+=("$f")
-            elif [[ "$f" =~ \.(ba)?sh$ ]]; then
+            elif [[ "$f" =~ \.(ba)?sh$ ]] || [[ "$first" =~ ^'#!'.*[/[:space:]](z|k|c|tc|fi)sh([[:space:]]|$) ]]; then
               skipped+=("${f#./}")
             fi
           done < <(git ls-files -z)

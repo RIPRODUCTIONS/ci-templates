@@ -30,7 +30,7 @@ complete", in which case nothing was checked.
 |---|---|
 | The scan covers all history and every branch: one old finding, also on somebody else's branch, turns every pull request red | Cancel a real key first. Then record a reviewed finding by its fingerprint in `.gitleaksignore`, with a comment saying why |
 | A `.gitleaks.toml`, a `.gitleaksignore` entry or a `gitleaks:allow` comment switches the scan off for what it names, also from inside a pull request | Review changes to these like changes to the check itself |
-| A `.sh` file with no `#!` line fails the lint (SC2148); one whose first line names another shell, such as zsh, is listed as a warning and not checked. Files without `.sh` or `.bash` are linted only when their first line names `sh`, `bash` or `dash` | No `#!` line: add `#!/usr/bin/env bash`, or a `.shellcheckrc` with `shell=bash` |
+| A `.sh` file with no `#!` line fails the lint (SC2148); one whose first line names another shell, such as zsh, is listed as a warning and not checked, with or without an extension. A file without `.sh` or `.bash` is linted when its first line names `sh`, `bash` or `dash` | No `#!` line: add `#!/usr/bin/env bash`, or a `.shellcheckrc` with `shell=bash` |
 | Anything git warns about during the scan turns it red | Fix what the ERR line names, such as a bad line in `.gitattributes` |
 | It needs a Linux runner with `shellcheck` installed | |
 | Unlike the other templates it caches nothing, and has one concurrency group per ref | |
