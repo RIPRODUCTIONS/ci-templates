@@ -11,7 +11,7 @@ compatible with all of them: add optional inputs, never rename or remove an inpu
 | `pnpm.yml` | same as node-web with pnpm (`--frozen-lockfile`, optional `recursive`) |
 | `expo.yml` | `npm ci` -> `tsc --noEmit` -> `expo-doctor` -> Expo SDK package versions -> `expo export` for ios + android (Linux) |
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
-| `checks.yml` | secret scan of the whole history (pinned gitleaks, fails if it read no commits) -> shell syntax + shellcheck |
+| `checks.yml` | secret scan of the whole history (pinned gitleaks, fails if it read no commits) -> shell syntax + shellcheck -> workflow steps that lose a failure before `\| tee` |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
 Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30 (see Time limits),

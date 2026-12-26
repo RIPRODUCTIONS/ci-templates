@@ -337,12 +337,12 @@ class Checks(unittest.TestCase):
 
 
 class Pipelines(unittest.TestCase):
-    def check(self, step_yaml, top=""):
+    def check(self, step_yaml, top="", runner="x"):
         with tempfile.TemporaryDirectory() as tmp:
             flows = pathlib.Path(tmp, ".github", "workflows")
             flows.mkdir(parents=True)
             body = "".join(f"        {line}\n" for line in step_yaml.splitlines())
-            (flows / "ci.yml").write_text(f"on: push\n{top}jobs:\n  test:\n    runs-on: x\n    steps:\n      - name: t\n{body}")
+            (flows / "ci.yml").write_text(f"on: push\n{top}jobs:\n  test:\n    runs-on: {runner}\n    steps:\n      - name: t\n{body}")
             return subprocess.run(["bash", "-eo", "pipefail", "-c", step("checks", "Pipelines that hide a failure")["run"]],
                                   cwd=tmp, text=True, capture_output=True)
 
@@ -350,7 +350,11 @@ class Pipelines(unittest.TestCase):
         for run in ("run: bash scripts/check.sh 2>&1 | tee check.log", "run: |\n  set -e\n  npm test \\\n    | tee log",
                     "run: echo go | python3 test.py | tee log", "run: cd x && pytest |& tee log",
                     "shell: sh\nrun: npm test | tee log", "shell: bash -e {0}\nrun: npm test | tee log",
-                    "run: |\n  # no pipefail here\n  set +o pipefail\n  npm test | tee log", "run: |\n  npm test |\n    tee log"):
+                    "run: |\n  # no pipefail here\n  set +o pipefail\n  npm test | tee log", "run: |\n  npm test |\n    tee log",
+                    "run: npm test | sudo tee log", "run: npm test | /usr/bin/tee log", "run: npm test $(echo a) | tee log",
+                    "run: |\n  if npm test | tee log; then echo ok; fi", 'run: echo "it is on" && CI=1 npm test | tee "$LOG"',
+                    "run: |\n  echo a | tee f\n  npm test | tee log", 'run: |\n  "$DIR/check.sh" | tee log', "run: npm test | grep -v x | tee log",
+                    "run: |\n  cat <<EOF > f\n  text\n  EOF\n  npm test | tee log"):
             with self.subTest(run=run):
                 done = self.check(run)
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
@@ -360,11 +364,30 @@ class Pipelines(unittest.TestCase):
         for run in ('run: echo "v=1" | tee -a "$GITHUB_OUTPUT"', "run: printf '%s' x | tee f", "run: cat a | tee b",
                     "shell: bash\nrun: npm test | tee log", "run: |\n  set -o pipefail\n  npm test | tee log",
                     "run: npm test || tee log",
-                    "shell: bash -eo pipefail {0}\nrun: npm test | tee log", "run: set -e -o pipefail; npm test | tee log", "run: |\n  # npm test | tee log\n  npm test", "run: npm test | grep ok"):
+                    "shell: bash -eo pipefail {0}\nrun: npm test | tee log", "run: set -e -o pipefail; npm test | tee log", "run: |\n  # npm test | tee log\n  npm test", "run: npm test | grep ok",
+                    'run: |\n  echo "v=${VERSION}" | tee -a "$GITHUB_OUTPUT"', 'run: |\n  echo "ref=${{ github.ref }}" | tee -a "$GITHUB_STEP_SUMMARY"',
+                    'run: |\n  echo "date=$(date +%F)" | tee -a "$GITHUB_OUTPUT"', 'run: |\n  echo "Build (release)" | tee f',
+                    'run: |\n  echo "a; b" | tee f', 'run: |\n  echo "what to do next" | tee f', "run: |\n  { echo a; echo b; } | tee f",
+                    "run: |\n  {\n    echo a\n    echo b\n  } | tee f", "run: |\n  for i in 1 2; do echo $i; done | tee f", 'run: |\n  echo "v=$VERSION" | tee f',
+                    "run: |\n  npm test | tee log\n  exit ${PIPESTATUS[0]}", 'run: |\n  npm test | tee log; rc="${PIPESTATUS[0]}"\n  exit "$rc"',
+                    "run: npm audit | tee audit.txt || true", "run: |\n  shopt -so pipefail\n  npm test | tee log",
+                    "run: |\n  npm test  # was: npm test | tee log", 'run: |\n  echo "don\'t; do (this)" | tee f', "run: |\n  echo '| tee' && npm test",
+                    "run: |\n  cat <<EOF | tee f\n  npm test | tee log\n  EOF", 'run: |\n  echo "n=$(echo "$X" | wc -l)" | tee f', "run: |\n  echo $((1 + (2 * 3))) | tee f"):
             with self.subTest(run=run):
                 done = self.check(run)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.check("run: npm test | tee log", "defaults:\n  run:\n    shell: bash\n").returncode, 0)
+
+    def test_only_a_windows_job_is_left_out(self):
+        for runner, code in (("windows-2025", 0), ("[self-hosted, windows]", 0), ("ubuntu-latest", 1)):
+            with self.subTest(runner=runner):
+                self.assertEqual(self.check("run: npm test | tee log", runner=runner).returncode, code)
+
+    def test_without_pyyaml_it_fails_and_says_why(self):
+        script = step("checks", "Pipelines that hide a failure")["run"].replace("import yaml", "import yaml_is_not_here")
+        done = subprocess.run(["bash", "-e", "-c", script], text=True, capture_output=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("needs PyYAML", done.stdout + done.stderr)
 
 
 class PinnedActions(unittest.TestCase):

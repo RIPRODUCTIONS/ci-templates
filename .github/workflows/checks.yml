@@ -1,4 +1,5 @@
-# Reusable checks every repo needs whatever its language: a secret scan of the whole history, and shell lint.
+# Reusable checks every repo needs whatever its language: a secret scan of the whole history, shell lint, and a look for
+# workflow steps whose failure is lost before "| tee".
 # The scan fails when it read no commits: it once skipped silently for two weeks on one of our runners.
 name: checks
 
@@ -149,18 +150,41 @@ jobs:
           def shell_of(*levels):
               return next((l["shell"] for l in levels if l and l.get("shell")), None)
 
+          def plain(run):
+              """The commands without comments, here-documents and the insides of quotes, ${...}, ${{ ... }} and $(...)."""
+              run = re.sub(r"\\\n|(?<=\|)[ \t]*\n", " ", run)  # a command that goes on after a "\" or a "|" is one line
+              run = re.sub(r"(?s)<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)??[ \t]*\2[ \t]*(?=\n|$)", r"\3", run)
+              run = re.sub(r"(?s)\$\{\{.*?\}\}", "…", run)
+              quoted = r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|(?P<comment>(?:(?<=[\s;])|^)#[^\n]*)"""
+              run = re.sub(quoted, lambda m: "" if m["comment"] else "…", run, flags=re.S | re.M)
+              run = re.sub(r"\$\{[^}]*\}", "…", run)
+              while True:
+                  run, more = re.subn(r"\$\((?:[^()]|\([^()]*\))*\)", "…", run)
+                  if not more:
+                      return run
+
           def hides(run):
-              code = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
-              if re.search(r"(?m)(?:^|;|&&)\s*set\s[^#;\n]*-[A-Za-z]*o\s+pipefail", code):
-                  return None
-              # a command that goes on after a "\" or a "|" is one line
-              for line in re.sub(r"\\\n|(?<=\|)[ \t]*\n", " ", code).splitlines():
-                  for found in re.finditer(r"(?<!\|)\|&?\s*tee\b", line):
-                      # the pipeline that feeds tee; printing text into it cannot hide anything
-                      pipeline = re.split(r"&&|\|\||;|\$\(|[({]|\b(?:then|do|else)\b", line[:found.start()])[-1]
-                      stages = [stage.split() for stage in pipeline.split("|")]
-                      if any(words and words[0] not in ("echo", "printf", "cat") for words in stages):
-                          return line.strip()
+              """The first "command | tee" whose failure is lost. Groups, loops and quoted scripts are left alone."""
+              code = plain(run)
+              if "PIPESTATUS" in run or re.search(r"\b(?:set|shopt)\s[^;\n]*-[A-Za-z]*o\s+pipefail", code):
+                  return None  # this step deals with it itself
+              for command in re.split(r"&&|;|\n", code):
+                  stages = [stage.split() for stage in re.split(r"(?<!\|)\|&?(?!\|)", command)]
+                  for at, words in enumerate(stages):
+                      if words[:1] == ["sudo"]:
+                          words = [word for word in words[1:] if not word.startswith("-")]
+                      if at and words and words[0].rsplit("/", 1)[-1] == "tee":
+                          break
+                  else:
+                      continue
+                  if "||" in " ".join(words) or re.search(r"[(){}]|\b(?:done|fi|esac)\b", command):
+                      continue
+                  for words in stages[:at]:
+                      words = " ".join(words).split("||")[-1].split()
+                      while words and (words[0] in ("if", "then", "else", "elif", "while", "until", "do", "!", "time") or re.match(r"\w+=", words[0])):
+                          words = words[1:]
+                      if words and words[0] not in ("echo", "printf", "cat", "true", ":"):  # printing text cannot fail a check
+                          return command.strip()
               return None
 
           bad = 0
