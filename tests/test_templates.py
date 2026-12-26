@@ -208,6 +208,14 @@ class Checks(unittest.TestCase):
     def test_broken_script_fails_and_good_one_passes(self):
         self.assertEqual(self.lint("ok.sh", "#!/bin/bash\necho hi\n").returncode, 0)
         self.assertEqual(self.lint("bad.sh", "#!/bin/bash\nif true; then\n").returncode, 1)
+        # CRLF or a tab after the shell name must not hide a broken script
+        self.assertEqual(self.lint("crlf.sh", "#!/bin/bash\r\nif true; then\r\n").returncode, 1)
+        self.assertEqual(self.lint("tab.sh", "#!/bin/bash\t-e\nif true; then\n").returncode, 1)
+        self.assertEqual(self.lint("-dash.sh", "#!/bin/bash\necho hi\n").returncode, 0)
+        zsh = self.lint("z.sh", "#!/bin/zsh\necho hi\n")
+        self.assertIn("not checked, its first line names another shell: z.sh", zsh.stdout)
+        # a long script: reading its first line must not break the pipe (runners ignore SIGPIPE)
+        self.assertEqual(self.lint("long.sh", "#!/bin/bash\n" + "echo hi\n" * 500).returncode, 0)
         # no .sh name: found by its first line
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
 

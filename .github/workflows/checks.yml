@@ -86,11 +86,18 @@ jobs:
         run: |
           command -v shellcheck >/dev/null || { echo "::error::shellcheck is not installed on this runner"; exit 1; }
           files=()
+          skipped=()
           while IFS= read -r -d '' f; do
+            f="./$f" # a name that starts with "-" must not be read as an option
             [ -f "$f" ] && [ ! -L "$f" ] || continue
             first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
-            if [[ "$first" =~ ^'#!'.*[/\ ](ba|da)?sh([\ ]|$) ]] || { [[ "$f" == *.sh ]] && [[ "$first" != '#!'* ]]; }; then files+=("$f"); fi
+            if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" == *.sh ]] && [[ "$first" != '#!'* ]]; }; then
+              files+=("$f")
+            elif [[ "$f" == *.sh ]]; then
+              skipped+=("${f#./}")
+            fi
           done < <(git ls-files -z)
+          for f in "${skipped[@]}"; do echo "::warning::not checked, its first line names another shell: $f"; done
           if [ "${#files[@]}" -eq 0 ]; then echo "no shell scripts"; exit 0; fi
           echo "${#files[@]} shell scripts"
           bad=0

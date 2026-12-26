@@ -24,6 +24,18 @@ No secrets are required.
 `security.yml` never blocks. Its warning says either that vulnerabilities were found or that the audit "did not
 complete", in which case nothing was checked.
 
+## Using `checks.yml`
+
+| Expect | What to do |
+|---|---|
+| The scan covers all history and every branch: one old finding, also on somebody else's branch, turns every pull request red | Cancel a real key first. Then record a reviewed finding by its fingerprint in `.gitleaksignore`, with a comment saying why |
+| A `.gitleaks.toml`, a `.gitleaksignore` entry or a `gitleaks:allow` comment switches the scan off for what it names, also from inside a pull request | Review changes to these like changes to the check itself |
+| A `.sh` file with no `#!` line fails the lint (SC2148); one whose first line names another shell, such as zsh, is listed as a warning and not checked | Add `#!/usr/bin/env bash`, or a `.shellcheckrc` with `shell=bash` |
+| It needs a Linux runner with `shellcheck` installed | |
+| Unlike the other templates it caches nothing, and has one concurrency group per ref | |
+
+Callers on our own runners pin a commit, not `@main`: a change here then reaches them only by a reviewed bump.
+
 ## Time limits
 
 `timeout-minutes` limits work, not waiting. Our own runners hold a job in "Set up runner" until a slot is free (up to
