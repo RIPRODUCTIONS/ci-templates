@@ -184,7 +184,7 @@ class Checks(unittest.TestCase):
 
     GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
 
-    def run_scan(self, report, rc="0", inside=":", refs=()):
+    def run_scan(self, report, rc="0", inside=":", refs=(), setup=None, stubs=None):
         """Run the scan step in a real repo. `inside` is shell the stand-in scanner runs first."""
         tar = ('printf \'#!/bin/sh\\n%s\\necho "$REPORT"\\nexit "${RC:-0}"\\n\' "$INSIDE" >"$4/gitleaks"; '
                'chmod +x "$4/gitleaks"\n')
@@ -192,12 +192,14 @@ class Checks(unittest.TestCase):
             root = pathlib.Path(tmp)
             for d in ("bin", "work", "temp"):
                 (root / d).mkdir()
-            for cmd, body in {**self.STUBS, "tar": tar}.items():
+            for cmd, body in {**self.STUBS, "tar": tar, **(stubs or {})}.items():
                 (root / "bin" / cmd).write_text("#!/bin/sh\n" + body)
                 (root / "bin" / cmd).chmod(0o755)
             for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "one"],
                          *(["update-ref", ref, "HEAD"] for ref in refs)):
                 subprocess.run([*self.GIT, *args], cwd=root / "work", check=True)
+            if setup:
+                setup(root / "work")
             return subprocess.run(
                 ["bash", "-eo", "pipefail", "-c", step("checks", "Secret scan")["run"]], cwd=root / "work",
                 text=True, capture_output=True,
@@ -212,6 +214,63 @@ class Checks(unittest.TestCase):
         # like gitleaks: whatever git writes to stderr becomes an ERR line, and the exit stays 0
         inside = 'git config --get no.such.key 2>&1 | sed "s/^/1:00PM ERR /"'
         self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", inside=inside), 1)
+
+    # like gitleaks: read "git log -p" with the options it was given, or its own defaults
+    READS = ('o="--full-history --all --diff-filter=tuxdb"; for a; do case "$a" in --log-opts=*) o=${a#--log-opts=};; '
+             'esac; done; git log -p -U0 $o | grep -a "^+.*PLANTED" && exit 1')
+
+    def history(self, how):
+        def setup(work):
+            def git(*args, check=True):
+                subprocess.run([*self.GIT, *args], cwd=work, check=check, capture_output=True)
+
+            def commit(name, data):
+                (work / name).write_bytes(data)
+                git("add", "-A")
+                git("commit", "-qm", name)
+
+            git("checkout", "-qB", "main")
+            commit("f", b"one\n")
+            if how == "merge conflict fix":
+                git("checkout", "-qb", "b")
+                commit("f", b"theirs\n")
+                git("checkout", "-q", "main")
+                commit("f", b"ours\n")
+                git("merge", "b", check=False)
+                commit("f", b"PLANTED\n")
+            elif how == "binary file":
+                commit("data", b"\0\1\nPLANTED\n")
+            elif how == "file marked -diff":
+                commit(".gitattributes", b"*.conf -diff\n")
+                commit("a.conf", b"PLANTED\n")
+            elif how == "symlink replaced by a file":
+                os.symlink("nowhere", work / "k")
+                git("add", "-A")
+                git("commit", "-qm", "link")
+                (work / "k").unlink()
+                commit("k", b"PLANTED\n")
+        return setup
+
+    def test_what_plain_git_log_hides_is_read(self):
+        for how in ("merge conflict fix", "binary file", "file marked -diff", "symlink replaced by a file"):
+            with self.subTest(how=how):
+                run = self.run_scan("1:00PM INF 12 commits scanned.", inside=self.READS, setup=self.history(how))
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", inside=self.READS), 0)
+
+    def test_an_old_git_is_named(self):
+        old = f'case "$*" in *remerge-diff*) exit 129;; esac; exec {shutil.which("git")} "$@"\n'
+        run = self.run_scan("1:00PM INF 12 commits scanned.", stubs={"git": old})
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("needs git 2.36 or newer", run.stdout)
+
+    def test_a_shallow_checkout_fails(self):
+        def shallow(work):
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True)
+            (work / ".git" / "shallow").write_text(head)
+        run = self.run_scan("1:00PM INF 12 commits scanned.", setup=shallow)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("shallow", run.stdout)
 
     def test_refs_of_earlier_pull_requests_are_not_scanned(self):
         run = self.run_scan("1:00PM INF 12 commits scanned.", inside="git for-each-ref",
@@ -260,12 +319,19 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.lint("tab.sh", "#!/bin/bash\t-e\nif true; then\n").returncode, 1)
         self.assertEqual(self.lint("-dash.sh", "#!/bin/bash\necho hi\n").returncode, 0)
         zsh = self.lint("z.sh", "#!/bin/zsh\necho hi\n")
-        self.assertIn("not checked, its first line names another shell: z.sh", zsh.stdout)
+        self.assertIn("not checked, not a sh, bash or dash script: z.sh", zsh.stdout)
         self.assertEqual(zsh.returncode, 0)
         bare = self.lint("runme", "#!/usr/bin/env zsh\necho hi\n")
-        self.assertIn("not checked, its first line names another shell: runme", bare.stdout)
+        self.assertIn("not checked, not a sh, bash or dash script: runme", bare.stdout)
         self.assertEqual(bare.returncode, 0)
         self.assertEqual(self.lint("bad.bash", "if true; then\n").returncode, 1)
+        for name, text in (("tool2", "#!/bin/mksh\necho hi\n"), ("x.zsh", "echo hi\n"), ("py.sh", "#!/usr/bin/python3\n")):
+            other = self.lint(name, text)
+            self.assertIn(f"not checked, not a sh, bash or dash script: {name}", other.stdout)
+            self.assertEqual(other.returncode, 0)
+        forged = self.lint("a\n::error::forged.zsh", "#!/bin/zsh\n")
+        self.assertEqual(forged.returncode, 1)
+        self.assertNotIn("\n::error::forged", forged.stdout)
         # no .sh name: found by its first line
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
 

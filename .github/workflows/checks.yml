@@ -80,8 +80,14 @@ jobs:
           "$(command -v git)" "\$@" || { rc=\$?; echo "git ended with \$rc" >&2; exit "\$rc"; }
           WRAPPER
           chmod +x "$dir/bin/git"
+          git log -1 --remerge-diff >/dev/null 2>&1 || { echo "::error::the secret scan needs git 2.36 or newer, this runner has $(git --version)"; exit 1; }
+          if [ "$(git rev-parse --is-shallow-repository)" != false ]; then echo "::error::the checkout is shallow, so the history cannot be scanned"; exit 1; fi
+          # gitleaks reads "git log -p". By default that shows nothing for a merge commit (--remerge-diff shows what a
+          # person changed in it), for binary files or ones marked "-diff" (--text), or for a symlink replaced by a
+          # file (gitleaks' own filter drops type changes). The first two options are gitleaks' defaults.
+          opts="--full-history --all --diff-filter=uxdb --remerge-diff --root --text --no-textconv --no-ext-diff"
           rc=0
-          PATH="$dir/bin:$PATH" TMPDIR="$dir/tmp" "$dir/gitleaks" git --no-banner --no-color --redact --verbose --exit-code 1 . >"$dir/log" 2>&1 || rc=$?
+          PATH="$dir/bin:$PATH" TMPDIR="$dir/tmp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$dir/gitleaks" git --no-banner --no-color --redact --verbose --exit-code 1 --log-opts="$opts" . >"$dir/log" 2>&1 || rc=$?
           cat "$dir/log"
           if [ "$rc" -ne 0 ]; then echo "::error::gitleaks failed (exit $rc): a secret in the history, or the scan broke"; exit 1; fi
           # Anything git writes to stderr becomes an ERR line, and gitleaks still exits 0.
@@ -102,13 +108,18 @@ jobs:
             f="./$f" # a name that starts with "-" must not be read as an option
             [ -f "$f" ] && [ ! -L "$f" ] || continue
             first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
+            # anything that looks like a shell script: a shell extension, or an interpreter whose name ends in "sh"
+            shellish=false
+            if [[ "$f" =~ \.(ba|z|k|mk|c|tc|fi)?sh$ ]] || [[ "$first" =~ ^'#!'.*[/[:space:]][a-z]*sh([[:space:]]|$) ]]; then shellish=true; fi
+            # a line break in such a name could write a workflow command into the log
+            if $shellish && [[ "$f" == *[[:cntrl:]]* ]]; then printf '::error::a script name holds a control character: %q\n' "$f"; exit 1; fi
             if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" =~ \.(ba)?sh$ ]] && [[ "$first" != '#!'* ]]; }; then
               files+=("$f")
-            elif [[ "$f" =~ \.(ba)?sh$ ]] || [[ "$first" =~ ^'#!'.*[/[:space:]](z|k|c|tc|fi)sh([[:space:]]|$) ]]; then
+            elif $shellish; then
               skipped+=("${f#./}")
             fi
           done < <(git ls-files -z)
-          for f in "${skipped[@]}"; do echo "::warning::not checked, its first line names another shell: $f"; done
+          for f in "${skipped[@]}"; do echo "::warning::not checked, not a sh, bash or dash script: $f"; done
           if [ "${#files[@]}" -eq 0 ]; then echo "no shell scripts"; exit 0; fi
           echo "${#files[@]} shell scripts"
           bad=0
