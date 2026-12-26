@@ -15,8 +15,8 @@ compatible with all of them: add optional inputs, never rename or remove an inpu
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
 Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30 (see Time limits),
-dependency caching on GitHub-hosted runners only, `concurrency` per ref, directory and (except `security.yml`)
-language version (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` also set a
+dependency caching on GitHub-hosted runners only (`checks.yml` caches nothing), `concurrency` per ref, plus directory and (except `security.yml`)
+language version for the templates that have them (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` also set a
 random `PORT` and take a `dummy-env` input (newline-separated `KEY=VALUE` placeholders; never put real secrets
 there). `checks.yml` takes no `dummy-env` and sets no port.
 No secrets are required.

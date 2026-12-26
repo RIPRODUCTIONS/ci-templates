@@ -194,15 +194,29 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.scan("1:00PM INF 0 commits scanned."), 1)
         self.assertEqual(self.scan("1:00PM WRN skipping"), 1)
 
+    def test_scan_that_broke_off_partway_fails(self):
+        self.assertEqual(self.scan("1:00PM ERR failed to scan Git repository\n1:00PM INF 12 commits scanned."), 1)
+
     def test_finding_fails(self):
         self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", rc="1"), 1)
 
-    def lint(self, name, text):
+    def lint(self, name, text, stubs=None):
         script = "git init -q . && git add -A >/dev/null\n" + step("checks", "Shell syntax and lint")["run"]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as bin_:
             pathlib.Path(tmp, name).write_text(text)
+            for tool, body in (stubs or {}).items():
+                stub = pathlib.Path(bin_, tool)
+                stub.write_text("#!/bin/sh\n" + body)
+                stub.chmod(0o755)
+            env = {**os.environ, "SEVERITY": "warning", "PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}
             return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp, text=True,
-                                  capture_output=True, env={**os.environ, "SEVERITY": "warning"})
+                                  capture_output=True, env=env)
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
+    def test_reading_the_first_line_never_closes_the_pipe_early(self):
+        # a slow second write fails the step if the reader has already left (seen as "tr: write error")
+        slow = {"tr": "cat >/dev/null; echo '#!/bin/bash'; sleep 0.3; echo more\n"}
+        self.assertEqual(self.lint("ok.sh", "#!/bin/bash\necho hi\n", slow).returncode, 0)
 
     @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
     def test_broken_script_fails_and_good_one_passes(self):
@@ -214,8 +228,6 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.lint("-dash.sh", "#!/bin/bash\necho hi\n").returncode, 0)
         zsh = self.lint("z.sh", "#!/bin/zsh\necho hi\n")
         self.assertIn("not checked, its first line names another shell: z.sh", zsh.stdout)
-        # a long script: reading its first line must not break the pipe (runners ignore SIGPIPE)
-        self.assertEqual(self.lint("long.sh", "#!/bin/bash\n" + "echo hi\n" * 500).returncode, 0)
         # no .sh name: found by its first line
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
 
@@ -223,7 +235,7 @@ class Checks(unittest.TestCase):
 class PinnedActions(unittest.TestCase):
     def test_every_remote_uses_is_a_commit(self):
         seen = 0
-        for f in WORKFLOWS.glob("*.yml"):
+        for f in WORKFLOWS.glob("*.y*ml"):
             for j in yaml.safe_load(f.read_text())["jobs"].values():
                 for uses in [j.get("uses")] + [s.get("uses") for s in j.get("steps", [])]:
                     if not uses or uses.startswith("./"):

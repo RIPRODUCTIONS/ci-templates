@@ -74,7 +74,8 @@ jobs:
           rc=0
           TMPDIR="$dir/tmp" "$dir/gitleaks" git --no-banner --no-color --redact --verbose --exit-code 1 . >"$dir/log" 2>&1 || rc=$?
           cat "$dir/log"
-          if [ "$rc" -ne 0 ]; then echo "::error::gitleaks failed (exit $rc): a secret in the history, or the scan broke"; exit 1; fi
+          # When git breaks off partway, gitleaks logs an ERR line, scans what it had and still exits 0.
+          if [ "$rc" -ne 0 ] || grep -q ' ERR ' "$dir/log"; then echo "::error::gitleaks failed (exit $rc): a secret in the history, or the scan broke"; exit 1; fi
           scanned=$(sed -nE 's/.* ([0-9]+) commits scanned.*/\1/p' "$dir/log" | tail -1)
           if [ -z "$scanned" ] || [ "$scanned" -eq 0 ]; then echo "::error::gitleaks read no commits, so nothing was checked"; exit 1; fi
 
