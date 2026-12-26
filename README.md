@@ -31,16 +31,20 @@ complete", in which case nothing was checked.
 | The scan covers the history of every branch and tag: one old finding, also on somebody else's branch, turns every pull request red | Cancel a real key first. Then record a reviewed finding by its fingerprint in `.gitleaksignore`, with a comment saying why |
 | A `.gitleaks.toml`, a `.gitleaksignore` entry or a `gitleaks:allow` comment switches the scan off for what it names, also from inside a pull request | Review changes to these like changes to the check itself |
 | A `.sh` file with no `#!` line fails the lint (SC2148); one whose first line names another shell, such as zsh, is listed as a warning and not checked, with or without an extension. A script name with a control character fails the step. A file without `.sh` or `.bash` is linted when its first line names `sh`, `bash` or `dash` | No `#!` line: add `#!/usr/bin/env bash`, or a `.shellcheckrc` with `shell=bash` |
-| Anything git warns about during the scan turns it red | Fix what the ERR line names, such as a bad line in `.gitattributes` |
+| What git warns about during the scan turns it red (gitleaks lets the rename-limit warning through; nothing is lost then) | Fix what the ERR line names, such as a bad line in `.gitattributes` |
+| A finding in a merge conflict fix is reported under a path such as `b/src/x` | In `.gitleaks.toml` path rules, write `(?:^\|/)src/`, not `^src/` |
+| Binary files are read too: a history with very large ones scans slowly (60 MB took about 2 minutes) | Allow those paths in `.gitleaks.toml`, or raise `timeout-minutes` |
+| The scan ignores the runner's global git config, also `safe.directory` | The runner user must own the checkout |
 | It needs a Linux runner with `shellcheck` installed | |
 | Unlike the other templates it caches nothing, and has one concurrency group per ref | |
 
 **What the secret scan does not read.** A green tick says nothing about these:
 
 - commit and tag messages, branch names and git notes;
-- what gitleaks' default configuration skips: images, fonts, office documents and PDFs, `.bin`, `.exe` and `.dll` files, lock files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `go.sum` and others), `node_modules`, `vendor` and virtualenv folders, common JavaScript libraries, and files named like `gitleaks.toml`;
+- what gitleaks' default configuration skips: images, fonts, Word and Excel files and PDFs, `.bin` and `.exe` files, lock files (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `poetry.lock`, `go.sum` and others), `node_modules`, Go and Ruby `vendor` folders, `lib` in virtualenvs, common JavaScript libraries, and files named like `gitleaks.toml`;
 - what is inside compressed files (zip, tar, gzip), in UTF-16 text, in Git LFS objects or in submodules;
 - what a merge of three or more branches at once (an octopus merge) adds by itself;
+- a file moved unchanged out of one of those skipped paths (the move adds no lines);
 - commits reachable only from deleted branches or from other pull requests;
 - a secret that matches none of gitleaks' rules.
 

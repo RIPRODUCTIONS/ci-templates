@@ -325,7 +325,7 @@ class Checks(unittest.TestCase):
         self.assertIn("not checked, not a sh, bash or dash script: runme", bare.stdout)
         self.assertEqual(bare.returncode, 0)
         self.assertEqual(self.lint("bad.bash", "if true; then\n").returncode, 1)
-        for name, text in (("tool2", "#!/bin/mksh\necho hi\n"), ("x.zsh", "echo hi\n"), ("py.sh", "#!/usr/bin/python3\n")):
+        for name, text in (("tool2", "#!/bin/mksh\necho hi\n"), ("x.zsh", "echo hi\n"), ("py.sh", "#!/usr/bin/python3\n"), ("old", "#!/bin/ksh93\n")):
             other = self.lint(name, text)
             self.assertIn(f"not checked, not a sh, bash or dash script: {name}", other.stdout)
             self.assertEqual(other.returncode, 0)
