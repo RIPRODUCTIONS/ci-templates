@@ -13,6 +13,10 @@ on:
         description: Lint tracked shell scripts (needs shellcheck on the runner; hosted and tower have it)
         type: boolean
         default: true
+      pipelines:
+        description: Fail a workflow step that pipes a command into "tee" without pipefail (needs python3 with PyYAML)
+        type: boolean
+        default: true
       shellcheck-severity:
         description: error, warning, info or style
         type: string
@@ -128,3 +132,51 @@ jobs:
           done
           shellcheck -S "$SEVERITY" "${files[@]}" || bad=1
           exit "$bad"
+
+      # A step with no "shell:" runs as "bash -e" without pipefail, so "check.sh | tee log" passes when check.sh fails.
+      # Only "tee" is judged: its exit code never is the result of a check.
+      - name: Pipelines that hide a failure
+        timeout-minutes: ${{ inputs.timeout-minutes }}
+        if: inputs.pipelines
+        run: |
+          python3 -I - <<'PY'
+          import pathlib, re, sys
+          try:
+              import yaml
+          except ImportError:
+              sys.exit("::error::the pipeline check needs PyYAML on this runner (or set 'pipelines: false')")
+
+          def shell_of(*levels):
+              return next((l["shell"] for l in levels if l and l.get("shell")), None)
+
+          def hides(run):
+              if "pipefail" in run:
+                  return None
+              for line in run.replace("\\\n", " ").splitlines():
+                  if line.lstrip().startswith("#"):
+                      continue
+                  for found in re.finditer(r"(?<!\|)\|&?\s*tee\b", line):
+                      # the pipeline that feeds tee; printing text into it cannot hide anything
+                      pipeline = re.split(r"&&|\|\||;|\$\(|[({]|\b(?:then|do|else)\b", line[:found.start()])[-1]
+                      stages = [stage.split() for stage in pipeline.split("|")]
+                      if any(words and words[0] not in ("echo", "printf", "cat") for words in stages):
+                          return line.strip()
+              return None
+
+          bad = 0
+          for path in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
+              doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+              for job_id, job in (doc.get("jobs") or {}).items():
+                  if "windows" in str(job.get("runs-on", "")).lower():
+                      continue
+                  for number, step in enumerate(job.get("steps") or [], 1):
+                      if shell_of(step, (job.get("defaults") or {}).get("run"), (doc.get("defaults") or {}).get("run")):
+                          continue
+                      line = hides(str(step.get("run") or ""))
+                      if line:
+                          bad += 1
+                          text = f"{path}: job {job_id}, step {step.get('name') or number}: a failure before '| tee' is lost; " \
+                                 f"add 'shell: bash' to the step. Line: {line}"
+                          print("::error::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+          sys.exit(1 if bad else 0)
+          PY

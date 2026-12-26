@@ -336,6 +336,34 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
 
 
+class Pipelines(unittest.TestCase):
+    def check(self, step_yaml, top=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            flows = pathlib.Path(tmp, ".github", "workflows")
+            flows.mkdir(parents=True)
+            body = "".join(f"        {line}\n" for line in step_yaml.splitlines())
+            (flows / "ci.yml").write_text(f"on: push\n{top}jobs:\n  test:\n    runs-on: x\n    steps:\n      - name: t\n{body}")
+            return subprocess.run(["bash", "-eo", "pipefail", "-c", step("checks", "Pipelines that hide a failure")["run"]],
+                                  cwd=tmp, text=True, capture_output=True)
+
+    def test_a_check_piped_into_tee_fails(self):
+        for run in ("run: bash scripts/check.sh 2>&1 | tee check.log", "run: |\n  set -e\n  npm test \\\n    | tee log",
+                    "run: echo go | python3 test.py | tee log", "run: cd x && pytest |& tee log"):
+            with self.subTest(run=run):
+                done = self.check(run)
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn("add 'shell: bash'", done.stdout)
+
+    def test_harmless_uses_do_not_fire(self):
+        for run in ('run: echo "v=1" | tee -a "$GITHUB_OUTPUT"', "run: printf '%s' x | tee f", "run: cat a | tee b",
+                    "shell: bash\nrun: npm test | tee log", "run: |\n  set -o pipefail\n  npm test | tee log",
+                    "run: npm test || tee log", "run: |\n  # npm test | tee log\n  npm test", "run: npm test | grep ok"):
+            with self.subTest(run=run):
+                done = self.check(run)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.check("run: npm test | tee log", "defaults:\n  run:\n    shell: bash\n").returncode, 0)
+
+
 class PinnedActions(unittest.TestCase):
     def test_every_remote_uses_is_a_commit(self):
         seen = 0

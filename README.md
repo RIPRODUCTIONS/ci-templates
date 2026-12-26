@@ -35,7 +35,8 @@ complete", in which case nothing was checked.
 | A finding in a merge conflict fix is reported under a path such as `b/src/x` | In `.gitleaks.toml` path rules, write `(?:^\|/)src/`, not `^src/` |
 | Binary files are read too: a history with very large ones scans slowly (60 MB took about 2 minutes) | Allow those paths in `.gitleaks.toml`, or raise `timeout-minutes` |
 | The scan ignores the runner's global git config, also `safe.directory` | The runner user must own the checkout |
-| It needs a Linux runner with `shellcheck` installed | |
+| A step without `shell:` that pipes a command into `tee` fails: it would pass when the command fails. Only `tee` in the repo's own `.github/workflows` is judged, not other pipes and not scripts | Add `shell: bash` (which sets pipefail) to the step |
+| It needs a Linux runner with `shellcheck`, and `python3` with PyYAML | `shellcheck: false`, `pipelines: false` |
 | Unlike the other templates it caches nothing, and has one concurrency group per ref | |
 
 **What the secret scan does not read.** A green tick says nothing about these:
