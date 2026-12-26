@@ -337,57 +337,58 @@ class Checks(unittest.TestCase):
 
 
 class Pipelines(unittest.TestCase):
-    def check(self, step_yaml, top="", runner="x"):
+    def check(self, step_yaml, top="", runner="x", job=""):
         with tempfile.TemporaryDirectory() as tmp:
             flows = pathlib.Path(tmp, ".github", "workflows")
             flows.mkdir(parents=True)
             body = "".join(f"        {line}\n" for line in step_yaml.splitlines())
-            (flows / "ci.yml").write_text(f"on: push\n{top}jobs:\n  test:\n    runs-on: {runner}\n    steps:\n      - name: t\n{body}")
-            return subprocess.run(["bash", "-eo", "pipefail", "-c", step("checks", "Pipelines that hide a failure")["run"]],
+            (flows / "ci.yml").write_text(f"on: push\n{top}jobs:\n  test:\n    runs-on: {runner}\n{job}    steps:\n      - name: t\n{body}")
+            done = subprocess.run(["bash", "-eo", "pipefail", "-c", step("checks", "Pipelines that hide a failure")["run"]],
                                   cwd=tmp, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)  # a hint, never a red run
+        return done.stdout
 
-    def test_a_check_piped_into_tee_fails(self):
-        for run in ("run: bash scripts/check.sh 2>&1 | tee check.log", "run: |\n  set -e\n  npm test \\\n    | tee log",
-                    "run: echo go | python3 test.py | tee log", "run: cd x && pytest |& tee log",
-                    "shell: sh\nrun: npm test | tee log", "shell: bash -e {0}\nrun: npm test | tee log",
-                    "run: |\n  # no pipefail here\n  set +o pipefail\n  npm test | tee log", "run: |\n  npm test |\n    tee log",
-                    "run: npm test | sudo tee log", "run: npm test | /usr/bin/tee log", "run: npm test $(echo a) | tee log",
-                    "run: |\n  if npm test | tee log; then echo ok; fi", 'run: echo "it is on" && CI=1 npm test | tee "$LOG"',
-                    "run: |\n  echo a | tee f\n  npm test | tee log", 'run: |\n  "$DIR/check.sh" | tee log', "run: npm test | grep -v x | tee log",
-                    "run: |\n  cat <<EOF > f\n  text\n  EOF\n  npm test | tee log"):
+    def test_the_plain_case_is_warned_about_on_its_line(self):
+        # "run: |" is line 7 of the file, so the text of a block begins on line 8
+        for run, line in (("run: npm test | tee log", 7), ("run: cargo bench -p core --no-default-features 2>&1 | tee bench.txt", 7),
+                          ('run: bash scripts/check.sh 2>&1 | tee "$LOG"', 7), ("run: |\n  set -e\n  cd app && npm test | sudo tee -a log", 9),
+                          ("run: |\n  echo start\n  cargo bench \\\n    --all 2>&1 |\n    tee out.txt", 9),
+                          ("run: |\n  echo 'two\n  lines'\n  npm test | /usr/bin/tee ${{ env.LOG }}  # keep it", 10),
+                          ('run: |\n  bash scripts/check.sh 2>&1 | tee "$T/log"\n  grep -q ok "$T/log" || { echo "::error::no"; exit 1; }', 8),
+                          ("shell: sh\nrun: npm test | tee log", 8)):
             with self.subTest(run=run):
-                done = self.check(run)
-                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-                self.assertIn("add 'shell: bash'", done.stdout)
+                out = self.check(run)
+                self.assertIn(f"::warning file=.github/workflows/ci.yml,line={line}::", out)
+                self.assertEqual(out.count("::warning"), 1, out)
 
-    def test_harmless_uses_do_not_fire(self):
-        for run in ('run: echo "v=1" | tee -a "$GITHUB_OUTPUT"', "run: printf '%s' x | tee f", "run: cat a | tee b",
-                    "shell: bash\nrun: npm test | tee log", "run: |\n  set -o pipefail\n  npm test | tee log",
-                    "run: npm test || tee log",
-                    "shell: bash -eo pipefail {0}\nrun: npm test | tee log", "run: set -e -o pipefail; npm test | tee log", "run: |\n  # npm test | tee log\n  npm test", "run: npm test | grep ok",
-                    'run: |\n  echo "v=${VERSION}" | tee -a "$GITHUB_OUTPUT"', 'run: |\n  echo "ref=${{ github.ref }}" | tee -a "$GITHUB_STEP_SUMMARY"',
-                    'run: |\n  echo "date=$(date +%F)" | tee -a "$GITHUB_OUTPUT"', 'run: |\n  echo "Build (release)" | tee f',
-                    'run: |\n  echo "a; b" | tee f', 'run: |\n  echo "what to do next" | tee f', "run: |\n  { echo a; echo b; } | tee f",
-                    "run: |\n  {\n    echo a\n    echo b\n  } | tee f", "run: |\n  for i in 1 2; do echo $i; done | tee f", 'run: |\n  echo "v=$VERSION" | tee f',
-                    "run: |\n  npm test | tee log\n  exit ${PIPESTATUS[0]}", 'run: |\n  npm test | tee log; rc="${PIPESTATUS[0]}"\n  exit "$rc"',
-                    "run: npm audit | tee audit.txt || true", "run: |\n  shopt -so pipefail\n  npm test | tee log",
-                    "run: |\n  npm test  # was: npm test | tee log", 'run: |\n  echo "don\'t; do (this)" | tee f', "run: |\n  echo '| tee' && npm test",
-                    "run: |\n  cat <<EOF | tee f\n  npm test | tee log\n  EOF", 'run: |\n  echo "n=$(echo "$X" | wc -l)" | tee f', "run: |\n  echo $((1 + (2 * 3))) | tee f"):
+    def test_everything_else_is_silent(self):
+        for run in (
+            # results that are not tee's, and jobs in the background
+            'run: if ./scan 2>&1 | tee log | grep -q "FAIL"; then exit 1; fi', 'run: ./scan 2>&1 | tee log | grep -q "0 issues"',
+            "run: npm test | tee log | tail -5 || true", "run: python main.py --cpu 2>&1 | tee console_output.log &",
+            # harmless lines
+            'run: |\n  echo "n=$(grep -cE "error|warning" log)" | tee -a "$GITHUB_OUTPUT"',
+            'run: |\n  echo "v=$(jq -r ".version | tostring" package.json)" | tee f',
+            "run: |\n  cat <<\\EOF\n  | npm test | tee log |\n  EOF", "run: |\n  cat <<'END-IT'\n  npm test | tee log\n  END-IT",
+            "run: sudo echo x | sudo tee f", "run: /bin/echo x | tee f", "run: command echo x | tee f", "run: |\n  >&2 echo x | tee f",
+            "run: cat a | tee b", 'run: echo "v=${VERSION}" | tee f', "run: |\n  # npm test | tee log\n  npm test", "run: |\n  bash -c '\n  npm test | tee log\n  '",
+            # handled already, not blocking, or not read
+            "run: npm test | tee log || true", "run: npm audit | tee a || exit 1", "shell: bash\nrun: npm test | tee log",
+            "run: |\n  set -o pipefail\n  npm test | tee log", "run: |\n  npm test | tee log\n  exit ${PIPESTATUS[0]}",
+            "continue-on-error: true\nrun: npm test | tee log", "run: |\n  for f in a b; do\n    npm test | tee log\n  done",
+            "run: |\n  {\n    npm test | tee log\n  }", "run: npm test $(echo a) | tee log", "run: npm test | grep ok",
+        ):
             with self.subTest(run=run):
-                done = self.check(run)
-                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.check("run: npm test | tee log", "defaults:\n  run:\n    shell: bash\n").returncode, 0)
+                self.assertEqual(self.check(run), "")
+        self.assertEqual(self.check("run: npm test | tee log", "defaults:\n  run:\n    shell: bash\n"), "")
+        self.assertEqual(self.check("run: npm test | tee log", job="    continue-on-error: true\n"), "")
+        self.assertEqual(self.check("run: npm test | tee log", runner="[self-hosted, windows]"), "")
 
-    def test_only_a_windows_job_is_left_out(self):
-        for runner, code in (("windows-2025", 0), ("[self-hosted, windows]", 0), ("ubuntu-latest", 1)):
-            with self.subTest(runner=runner):
-                self.assertEqual(self.check("run: npm test | tee log", runner=runner).returncode, code)
-
-    def test_without_pyyaml_it_fails_and_says_why(self):
+    def test_without_pyyaml_it_says_so_and_stays_green(self):
         script = step("checks", "Pipelines that hide a failure")["run"].replace("import yaml", "import yaml_is_not_here")
         done = subprocess.run(["bash", "-e", "-c", script], text=True, capture_output=True)
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("needs PyYAML", done.stdout + done.stderr)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("::warning::", done.stdout)
 
 
 class PinnedActions(unittest.TestCase):

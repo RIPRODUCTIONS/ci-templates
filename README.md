@@ -11,7 +11,7 @@ compatible with all of them: add optional inputs, never rename or remove an inpu
 | `pnpm.yml` | same as node-web with pnpm (`--frozen-lockfile`, optional `recursive`) |
 | `expo.yml` | `npm ci` -> `tsc --noEmit` -> `expo-doctor` -> Expo SDK package versions -> `expo export` for ios + android (Linux) |
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
-| `checks.yml` | secret scan of the whole history (pinned gitleaks, fails if it read no commits) -> shell syntax + shellcheck -> workflow steps that lose a failure before `\| tee` |
+| `checks.yml` | secret scan of the whole history (pinned gitleaks, fails if it read no commits) -> shell syntax + shellcheck -> a hint on lines that lose a failure before `\| tee` |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
 Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30 (see Time limits),
@@ -35,7 +35,7 @@ complete", in which case nothing was checked.
 | A finding in a merge conflict fix is reported under a path such as `b/src/x` | In `.gitleaks.toml` path rules, write `(?:^\|/)src/`, not `^src/` |
 | Binary files are read too: a history with very large ones scans slowly (60 MB took about 2 minutes) | Allow those paths in `.gitleaks.toml`, or raise `timeout-minutes` |
 | The scan ignores the runner's global git config, also `safe.directory` | The runner user must own the checkout |
-| A step without `shell: bash` or `set -o pipefail` that pipes a command into `tee` fails: it would pass when the command fails. Only `tee` in the repo's own `.github/workflows` is judged, not other pipes and not scripts | Add `shell: bash` (which sets pipefail) to the step |
+| A line such as `npm test \| tee log` in a step without pipefail gets a warning, never a red run: it passes when the command fails. Only that plain form is seen, in the repo's own `.github/workflows`; anything more involved, and scripts, are left alone | `shell: bash` if the failure must count, `\|\| true` if the step is meant not to block |
 | It needs a Linux runner with `shellcheck`, and `python3` with PyYAML | `shellcheck: false`, `pipelines: false` |
 | Unlike the other templates it caches nothing, and has one concurrency group per ref | |
 
