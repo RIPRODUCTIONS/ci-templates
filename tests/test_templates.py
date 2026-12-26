@@ -5,6 +5,7 @@ with the package managers replaced by stubs, so no network is needed.
 """
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -120,8 +121,9 @@ class DummyEnv(unittest.TestCase):
                 self.assertNotIn("not a pair", out)
 
 
-TEMPLATE_NAMES = ("node-web", "pnpm", "python", "expo", "security")
+TEMPLATE_NAMES = ("node-web", "pnpm", "python", "expo", "security", "checks")
 STEP_LIMIT = "${{ inputs.timeout-minutes }}"
+TEMPLATE_FILES = [f for f in sorted(WORKFLOWS.glob("*.yml")) if f.stem != "ci"]  # ci.yml is this repo's own check
 
 
 def job_limit(name, runs_on, minutes):
@@ -143,7 +145,7 @@ class TimeLimits(unittest.TestCase):
     LONGEST_WAIT = 90  # minutes; MAXWAIT=5400 in sovereign-ops ci-slot-hook.sh
 
     def test_every_template_is_covered(self):
-        self.assertEqual(sorted(f.stem for f in WORKFLOWS.glob("*.yml")), sorted(TEMPLATE_NAMES))
+        self.assertEqual([f.stem for f in TEMPLATE_FILES], sorted(TEMPLATE_NAMES))
 
     def test_every_step_has_the_limit_so_a_hang_is_stopped(self):
         for name in TEMPLATE_NAMES:
@@ -173,10 +175,47 @@ class TimeLimits(unittest.TestCase):
                         self.assertEqual(job_limit(name, runs_on, minutes), minutes)
 
 
+class Checks(unittest.TestCase):
+    """checks.yml on a real repo, with stubs only for the download and the scanner."""
+
+    STUBS = {"curl": 'while [ "$1" != "-o" ]; do shift; done; : >"$2"\n', "sha256sum": "cat >/dev/null\n",
+             # "tar -xzf x -C dir gitleaks": put a scanner there that prints $REPORT and exits $RC
+             "tar": 'printf \'#!/bin/sh\\necho "$REPORT"\\nexit "${RC:-0}"\\n\' >"$4/gitleaks"; chmod +x "$4/gitleaks"\n'}
+
+    def scan(self, report, rc="0"):
+        code, out, _, _ = run_step("checks", "Secret scan", self.STUBS, env={
+            "REPORT": report, "RC": rc, "GITLEAKS_VERSION": "0", "SHA256_X64": "0", "SHA256_ARM64": "0"})
+        return code
+
+    def test_clean_scan_passes(self):
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned."), 0)
+
+    def test_scan_that_read_nothing_fails(self):
+        self.assertEqual(self.scan("1:00PM INF 0 commits scanned."), 1)
+        self.assertEqual(self.scan("1:00PM WRN skipping"), 1)
+
+    def test_finding_fails(self):
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", rc="1"), 1)
+
+    def lint(self, name, text):
+        script = "git init -q . && git add -A >/dev/null\n" + step("checks", "Shell syntax and lint")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, name).write_text(text)
+            return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=tmp, text=True,
+                                  capture_output=True, env={**os.environ, "SEVERITY": "warning"})
+
+    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck not installed")
+    def test_broken_script_fails_and_good_one_passes(self):
+        self.assertEqual(self.lint("ok.sh", "#!/bin/bash\necho hi\n").returncode, 0)
+        self.assertEqual(self.lint("bad.sh", "#!/bin/bash\nif true; then\n").returncode, 1)
+        # no .sh name: found by its first line
+        self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
+
+
 class ReadmeMatchesTemplates(unittest.TestCase):
     def test_default_timeout(self):
         readme = (WORKFLOWS.parent.parent / "README.md").read_text()
-        for f in WORKFLOWS.glob("*.yml"):
+        for f in TEMPLATE_FILES:
             with self.subTest(f.name):
                 doc = yaml.safe_load(f.read_text())
                 inputs = doc[True]["workflow_call"]["inputs"]  # YAML 1.1 reads the key "on" as True

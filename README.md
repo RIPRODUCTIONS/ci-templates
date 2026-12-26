@@ -11,13 +11,15 @@ compatible with all of them: add optional inputs, never rename or remove an inpu
 | `pnpm.yml` | same as node-web with pnpm (`--frozen-lockfile`, optional `recursive`) |
 | `expo.yml` | `npm ci` -> `tsc --noEmit` -> `expo-doctor` -> Expo SDK package versions -> `expo export` for ios + android (Linux) |
 | `python.yml` | uv venv -> install requirements/pyproject -> ruff -> pytest (`allow-no-tests`) -> `uv pip check` |
+| `checks.yml` | secret scan of the whole history (pinned gitleaks, fails if it read no commits) -> shell syntax + shellcheck |
 | `security.yml` | non-blocking `npm audit` / `pnpm audit` / `pip-audit`, results in the job summary |
 
 Every template: `runs-on` input (JSON, default `"ubuntu-latest"`), `timeout-minutes` 30 (see Time limits),
 dependency caching on GitHub-hosted runners only, `concurrency` per ref, directory and (except `security.yml`)
 language version (cancel-in-progress on PRs), and `permissions: contents: read`. All but `security.yml` also set a
 random `PORT` and take a `dummy-env` input (newline-separated `KEY=VALUE` placeholders; never put real secrets
-there). No secrets are required.
+there). `checks.yml` takes no `dummy-env` and sets no port.
+No secrets are required.
 
 `security.yml` never blocks. Its warning says either that vulnerabilities were found or that the audit "did not
 complete", in which case nothing was checked.
@@ -35,7 +37,7 @@ complete", in which case nothing was checked.
 A hanging step is stopped after `timeout-minutes`. GitHub expressions can't add, so the job limit comes from a table
 that rounds up: exactly +100 for 10, 15, 20, 30, 45, 60, 90, 120 and 180 minutes, more for values between them, and
 1440 above 360. A new own-runner label that is neither `self-hosted` nor `tower` must be added to the expression in all
-five templates, or its jobs get the short limit.
+six templates, or its jobs get the short limit.
 
 ## Caller example
 
@@ -86,6 +88,6 @@ This repo is public so both public and private RIPRODUCTIONS repos can call it. 
 
 ## Check, release, take back
 
-- Check: `scripts/check.sh` runs `actionlint` and the tests in `tests/`. It needs `uv`, and `actionlint` or Go. This repo has no CI of its own, so run it before pushing.
+- Check: `scripts/check.sh` runs `actionlint` and the tests in `tests/`. It needs `uv`, and `actionlint` or Go. `.github/workflows/ci.yml` runs it, and `checks.yml`, on every pull request and on `main` (GitHub-hosted: this repo is public).
 - Release: merging to `main` is the release; there are no tags.
 - Take back: `git revert` the merge commit on `main`. A single caller can pin an older commit SHA instead of `@main`.
