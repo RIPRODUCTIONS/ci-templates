@@ -15,7 +15,7 @@ on:
         type: boolean
         default: true
       pipelines:
-        description: Warn about a workflow line that pipes a command into "tee" without pipefail (needs python3 with PyYAML)
+        description: Warn about a workflow line that pipes a command into "tee" without pipefail (reads it with python3 and PyYAML; without them it only says so)
         type: boolean
         default: true
       shellcheck-severity:
@@ -163,6 +163,8 @@ jobs:
 
           def lost(run):
               """The numbers, from 0, of the lines on which a plain "command | tee file" loses the command's failure."""
+              if "PIPESTATUS" in run:  # the step looks at the status itself
+                  return
               run = re.sub(r"\$\{\{.*?\}\}", "X", run)
               if re.search(r"""\$\([^)\n]*["']""", run):  # quotes inside "$(...)" can't be paired up this simply
                   return
@@ -170,7 +172,7 @@ jobs:
               run = re.sub(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<comment>(?<![^\s;])#[^\n]*)""",
                            lambda m: m[0] if m[0] == "\\\n" else "" if m["comment"] else "Q" + "\n" * m[0].count("\n"), run)
               # a step with a here-document, group, loop or condition, or one that handles the status itself, is left alone
-              if re.search(r"<<|PIPESTATUS|pipefail|(^|;)\s*(for|while|until|case|if|function)\b|^\s*[({]|[({]\s*$", run, re.M):
+              if re.search(r"<<|pipefail|(^|[;&|])\s*(for|while|until|case|if|function)\b|^\s*[({]|[({]\s*$", run, re.M):
                   return
               line, first = "", 0
               for number, part in enumerate(run.split("\n")):
@@ -183,7 +185,7 @@ jobs:
                       for pipeline in re.split(r"&&|;", line):
                           *before, last = [re.sub(r"^(\s*(\w+=\S*|sudo|command)(?=\s))*", "", stage).split() for stage in re.split(r"\|&?", pipeline)]
                           names = [stage[0].rsplit("/", 1)[-1] for stage in before if stage]
-                          if last and last[0].rsplit("/", 1)[-1] == "tee" and set(names) - {"echo", "printf", "cat", "true", ":"}:
+                          if last and last[0].rsplit("/", 1)[-1] == "tee" and set(names) - {"echo", "printf", "cat", "tee", "true", ":"}:
                               yield first
                   line = ""
 
@@ -199,7 +201,8 @@ jobs:
                       if step.get("continue-on-error") or shell in ("bash", "pwsh", "powershell", "python", "cmd") or "pipefail" in shell:
                           continue
                       for number in lost(str(step.get("run") or "")):
-                          print(f"::warning file={path},line={step['run line'] + number}::{path} line {step['run line'] + number}: "
+                          at, name = step["run line"] + number, str(path).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                          print(f"::warning file={name.replace(':', '%3A').replace(',', '%2C')},line={at}::{name} line {at}: "
                                 "a failure before '| tee' is lost. If it should fail the run, add 'shell: bash' to the step; "
                                 "if the step is meant not to block, end the line with '|| true'.")
           PY

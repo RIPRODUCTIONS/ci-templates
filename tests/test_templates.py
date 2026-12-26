@@ -375,6 +375,9 @@ class Pipelines(unittest.TestCase):
             # handled already, not blocking, or not read
             "run: npm test | tee log || true", "run: npm audit | tee a || exit 1", "shell: bash\nrun: npm test | tee log",
             "run: |\n  set -o pipefail\n  npm test | tee log", "run: |\n  npm test | tee log\n  exit ${PIPESTATUS[0]}",
+            'run: |\n  npm test | tee log; rc="${PIPESTATUS[0]}"\n  exit "$rc"', 'run: |\n  npm test | tee log\n  exit "${PIPESTATUS[0]}"',
+            "run: |\n  find . | while read f; do\n  npm test | tee log\n  done", "run: |\n  cd x && if npm test | tee log; then\n  echo ok\n  fi",
+            'run: echo "v=1" | tee -a "$GITHUB_ENV" | tee -a "$GITHUB_OUTPUT"',
             "continue-on-error: true\nrun: npm test | tee log", "run: |\n  for f in a b; do\n    npm test | tee log\n  done",
             "run: |\n  {\n    npm test | tee log\n  }", "run: npm test $(echo a) | tee log", "run: npm test | grep ok",
         ):
