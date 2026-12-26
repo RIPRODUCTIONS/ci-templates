@@ -182,10 +182,43 @@ class Checks(unittest.TestCase):
              # "tar -xzf x -C dir gitleaks": put a scanner there that prints $REPORT and exits $RC
              "tar": 'printf \'#!/bin/sh\\necho "$REPORT"\\nexit "${RC:-0}"\\n\' >"$4/gitleaks"; chmod +x "$4/gitleaks"\n'}
 
-    def scan(self, report, rc="0"):
-        code, out, _, _ = run_step("checks", "Secret scan", self.STUBS, env={
-            "REPORT": report, "RC": rc, "GITLEAKS_VERSION": "0", "SHA256_X64": "0", "SHA256_ARM64": "0"})
-        return code
+    GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+    def run_scan(self, report, rc="0", inside=":", refs=()):
+        """Run the scan step in a real repo. `inside` is shell the stand-in scanner runs first."""
+        tar = ('printf \'#!/bin/sh\\n%s\\necho "$REPORT"\\nexit "${RC:-0}"\\n\' "$INSIDE" >"$4/gitleaks"; '
+               'chmod +x "$4/gitleaks"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for d in ("bin", "work", "temp"):
+                (root / d).mkdir()
+            for cmd, body in {**self.STUBS, "tar": tar}.items():
+                (root / "bin" / cmd).write_text("#!/bin/sh\n" + body)
+                (root / "bin" / cmd).chmod(0o755)
+            for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "one"],
+                         *(["update-ref", ref, "HEAD"] for ref in refs)):
+                subprocess.run([*self.GIT, *args], cwd=root / "work", check=True)
+            return subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", step("checks", "Secret scan")["run"]], cwd=root / "work",
+                text=True, capture_output=True,
+                env={**os.environ, "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                     "RUNNER_TEMP": str(root / "temp"), "REPORT": report, "RC": rc, "INSIDE": inside,
+                     "GITLEAKS_VERSION": "0", "SHA256_X64": "0", "SHA256_ARM64": "0"})
+
+    def scan(self, report, rc="0", **kw):
+        return self.run_scan(report, rc, **kw).returncode
+
+    def test_a_git_that_dies_without_a_word_fails_the_scan(self):
+        # like gitleaks: whatever git writes to stderr becomes an ERR line, and the exit stays 0
+        inside = 'git config --get no.such.key 2>&1 | sed "s/^/1:00PM ERR /"'
+        self.assertEqual(self.scan("1:00PM INF 12 commits scanned.", inside=inside), 1)
+
+    def test_refs_of_earlier_pull_requests_are_not_scanned(self):
+        run = self.run_scan("1:00PM INF 12 commits scanned.", inside="git for-each-ref",
+                            refs=("refs/remotes/pull/8/merge", "refs/remotes/origin/main"))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("refs/remotes/pull/8/merge", run.stdout)
+        self.assertIn("refs/remotes/origin/main", run.stdout)
 
     def test_clean_scan_passes(self):
         self.assertEqual(self.scan("1:00PM INF 12 commits scanned."), 0)
@@ -228,6 +261,8 @@ class Checks(unittest.TestCase):
         self.assertEqual(self.lint("-dash.sh", "#!/bin/bash\necho hi\n").returncode, 0)
         zsh = self.lint("z.sh", "#!/bin/zsh\necho hi\n")
         self.assertIn("not checked, its first line names another shell: z.sh", zsh.stdout)
+        self.assertEqual(zsh.returncode, 0)
+        self.assertEqual(self.lint("bad.bash", "if true; then\n").returncode, 1)
         # no .sh name: found by its first line
         self.assertEqual(self.lint("tool", "#!/usr/bin/env bash\nif true; then\n").returncode, 1)
 

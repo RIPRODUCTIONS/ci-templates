@@ -70,12 +70,22 @@ jobs:
             "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_linux_$arch.tar.gz"
           echo "$sum  $dir/gitleaks.tar.gz" | sha256sum -c - >/dev/null
           tar -xzf "$dir/gitleaks.tar.gz" -C "$dir" gitleaks
-          mkdir "$dir/tmp"
+          mkdir "$dir/tmp" "$dir/bin"
+          # Our runners keep the checkout between jobs, and with it the refs of earlier pull requests, closed ones
+          # too. gitleaks reads every ref, so drop those: the current commit is HEAD.
+          git for-each-ref --format='delete %(refname)' refs/pull refs/remotes/pull | git update-ref --stdin
+          # A git that is killed says nothing, and gitleaks then exits 0 on what it had read. Make it say so.
+          cat >"$dir/bin/git" <<WRAPPER
+          #!/bin/sh
+          "$(command -v git)" "\$@" || { rc=\$?; echo "git ended with \$rc" >&2; exit "\$rc"; }
+          WRAPPER
+          chmod +x "$dir/bin/git"
           rc=0
-          TMPDIR="$dir/tmp" "$dir/gitleaks" git --no-banner --no-color --redact --verbose --exit-code 1 . >"$dir/log" 2>&1 || rc=$?
+          PATH="$dir/bin:$PATH" TMPDIR="$dir/tmp" "$dir/gitleaks" git --no-banner --no-color --redact --verbose --exit-code 1 . >"$dir/log" 2>&1 || rc=$?
           cat "$dir/log"
-          # When git breaks off partway, gitleaks logs an ERR line, scans what it had and still exits 0.
-          if [ "$rc" -ne 0 ] || grep -q ' ERR ' "$dir/log"; then echo "::error::gitleaks failed (exit $rc): a secret in the history, or the scan broke"; exit 1; fi
+          if [ "$rc" -ne 0 ]; then echo "::error::gitleaks failed (exit $rc): a secret in the history, or the scan broke"; exit 1; fi
+          # Anything git writes to stderr becomes an ERR line, and gitleaks still exits 0.
+          if grep -q ' ERR ' "$dir/log"; then echo "::error::git failed or warned during the scan, so not all history may have been read: see the ERR lines above"; exit 1; fi
           scanned=$(sed -nE 's/.* ([0-9]+) commits scanned.*/\1/p' "$dir/log" | tail -1)
           if [ -z "$scanned" ] || [ "$scanned" -eq 0 ]; then echo "::error::gitleaks read no commits, so nothing was checked"; exit 1; fi
 
@@ -92,9 +102,9 @@ jobs:
             f="./$f" # a name that starts with "-" must not be read as an option
             [ -f "$f" ] && [ ! -L "$f" ] || continue
             first=$(head -c 128 "$f" | tr -d '\0' | sed -n 1p)
-            if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" == *.sh ]] && [[ "$first" != '#!'* ]]; }; then
+            if [[ "$first" =~ ^'#!'.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] || { [[ "$f" =~ \.(ba)?sh$ ]] && [[ "$first" != '#!'* ]]; }; then
               files+=("$f")
-            elif [[ "$f" == *.sh ]]; then
+            elif [[ "$f" =~ \.(ba)?sh$ ]]; then
               skipped+=("${f#./}")
             fi
           done < <(git ls-files -z)
