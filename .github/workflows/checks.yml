@@ -135,12 +135,15 @@ jobs:
           exit "$bad"
 
       # A step with no "shell:" runs as "bash -e" without pipefail, so "check.sh | tee log" passes when check.sh fails.
-      # A hint, never a red run, and only for the plain case: what can't be read with certainty is left alone.
+      # A hint, never a red run, and only for the one form in which the advice is right: a line that is nothing but
+      # "command | tee file", at most after "cd folder &&". A line with more after "tee" ("&& check") is left alone, because
+      # "shell: bash" would hide the failure there. So is every step that can't be read with certainty: silence proves nothing.
       - name: Pipelines that hide a failure
         timeout-minutes: ${{ inputs.timeout-minutes }}
         if: inputs.pipelines
         continue-on-error: true
         run: |
+          command -v python3 > /dev/null || { echo "::warning::not looked for failures lost before '| tee': this runner has no python3"; exit 0; }
           python3 -I - <<'PY'
           import pathlib, re, sys
           try:
@@ -161,47 +164,58 @@ jobs:
 
           Loader.add_constructor("tag:yaml.org,2002:map", mapping)
 
+          # one command or pipeline of plain words that ends in "tee file", after nothing but "cd folder &&"
+          PLAIN = re.compile(r"\s*(cd [\w./$-]+ && )?(?P<before>(?:2>&1|\|&|\$\{\w+\}|[\w./=:,@%+~$ \t|-])+?)\|&?\s*(sudo )?([\w/]*/)?tee( -a)? \S+\s*")
+          HARMLESS = {"echo", "printf", "cat", "tee", "true", "sudo", "env", "command", "exec", "time", "nice"}
+
           def lost(run):
               """The numbers, from 0, of the lines on which a plain "command | tee file" loses the command's failure."""
-              if "PIPESTATUS" in run:  # the step looks at the status itself
-                  return
               run = re.sub(r"\$\{\{.*?\}\}", "X", run)
-              if re.search(r"""\$\([^)\n]*["']""", run):  # quotes inside "$(...)" can't be paired up this simply
+              # the step handles the status itself, or has text that can't be read this simply: leave all of it alone
+              if re.search(r"""PIPESTATUS|pipefail|errexit|\bset\s+\+|<<|`|\$\([^)\n]*(["']|$)|\$\{[^}\n]*["']""", run, re.M):
                   return
               # quoted text becomes "Q" and comments go; the number of lines stays
               run = re.sub(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?P<comment>(?<![^\s;])#[^\n]*)""",
                            lambda m: m[0] if m[0] == "\\\n" else "" if m["comment"] else "Q" + "\n" * m[0].count("\n"), run)
-              # a step with a here-document, group, loop or condition, or one that handles the status itself, is left alone
-              if re.search(r"<<|pipefail|(^|[;&|])\s*(for|while|until|case|if|function)\b|^\s*[({]|[({]\s*$", run, re.M):
+              # the same for loops, conditions, and groups that go over more than one line
+              if re.search(r"(^|[;&|])\s*(for|while|until|case|if|function)\b|^\s*[({]", run, re.M) or \
+                      any(part.count("(") != part.count(")") or part.count("{") != part.count("}") for part in run.split("\n")):
                   return
               line, first = "", 0
               for number, part in enumerate(run.split("\n")):
                   line, first = line + part.rstrip(), first if line else number
-                  if line.endswith(("\\", "|")):
+                  if line.endswith(("\\", "|", "&&")):
                       line = line.removesuffix("\\") + " "
                       continue
-                  # only plain words, pipes, "&&", ";" and "2>&1": no "||", no "&" at the end, no brackets or redirections
-                  if "||" not in line and re.fullmatch(r"(2>&1|&&|\|&|\$\{\w+\}|[\w./=:,@%+~$; \t|-])*", line):
-                      for pipeline in re.split(r"&&|;", line):
-                          *before, last = [re.sub(r"^(\s*(\w+=\S*|sudo|command)(?=\s))*", "", stage).split() for stage in re.split(r"\|&?", pipeline)]
-                          names = [stage[0].rsplit("/", 1)[-1] for stage in before if stage]
-                          if last and last[0].rsplit("/", 1)[-1] == "tee" and set(names) - {"echo", "printf", "cat", "tee", "true", ":"}:
+                  plain = "||" not in line and PLAIN.fullmatch(line)
+                  if plain:
+                      stages = [stage.split() for stage in re.split(r"\|&?", plain["before"])]
+                      # a stage that starts with a setting ("A=1 echo") or a wrapper ("sudo -E echo") is not read
+                      if all(stage and "=" not in stage[0] for stage in stages):
+                          names = {stage[0].rsplit("/", 1)[-1] for stage in stages}
+                          if not names & (HARMLESS - {"echo", "printf", "cat", "tee", "true"}) and names - HARMLESS:
                               yield first
                   line = ""
 
           for path in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
-              doc = yaml.load(path.read_text(encoding="utf-8"), Loader) or {}
-              for job in (doc.get("jobs") or {}).values():
-                  if "windows" in str(job.get("runs-on", "")).lower() or job.get("continue-on-error"):
+              name = str(path).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              try:
+                  doc = yaml.load(path.read_text(encoding="utf-8"), Loader) or {}
+                  jobs = [job for job in (doc.get("jobs") or {}).values() if isinstance(job, dict)]
+              except (yaml.YAMLError, UnicodeDecodeError, AttributeError):
+                  print(f"::warning::{name} could not be read as a workflow, so it was not looked at for failures lost before '| tee'")
+                  continue
+              for job in jobs:
+                  if "windows" in str([job.get("runs-on"), job.get("strategy")]).lower() or job.get("continue-on-error"):
                       continue
                   for step in job.get("steps") or []:
                       defaults = [(level.get("defaults") or {}).get("run") or {} for level in (job, doc)]
                       shell = next((level["shell"] for level in [step, *defaults] if level.get("shell")), "")
                       # only "bash" by name, or a command line that says so, turns pipefail on; other shells are not read
-                      if step.get("continue-on-error") or shell in ("bash", "pwsh", "powershell", "python", "cmd") or "pipefail" in shell:
+                      if step.get("continue-on-error") or shell in ("bash", "python", "cmd") or re.search(r"pipefail|pwsh|powershell|\$\{\{", shell):
                           continue
                       for number in lost(str(step.get("run") or "")):
-                          at, name = step["run line"] + number, str(path).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                          at = step["run line"] + number
                           print(f"::warning file={name.replace(':', '%3A').replace(',', '%2C')},line={at}::{name} line {at}: "
                                 "a failure before '| tee' is lost. If it should fail the run, add 'shell: bash' to the step; "
                                 "if the step is meant not to block, end the line with '|| true'.")

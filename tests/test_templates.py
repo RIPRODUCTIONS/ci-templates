@@ -380,12 +380,49 @@ class Pipelines(unittest.TestCase):
             'run: echo "v=1" | tee -a "$GITHUB_ENV" | tee -a "$GITHUB_OUTPUT"',
             "continue-on-error: true\nrun: npm test | tee log", "run: |\n  for f in a b; do\n    npm test | tee log\n  done",
             "run: |\n  {\n    npm test | tee log\n  }", "run: npm test $(echo a) | tee log", "run: npm test | grep ok",
+            # with more after tee, "shell: bash" would hide the failure (exit 0) instead of showing it
+            "run: |\n  npm test 2>&1 | tee log && grep -q PASS log\n  echo done", "run: |\n  npm test | tee log && echo ok\n  echo done",
+            "run: |\n  npm test | tee log &&\n    grep -q PASS log\n  echo done", "run: |\n  npm test | tee log &&\n    echo ok || true", "run: npm test | tee log; echo done",
+            # the step does not stop at a failure, or can't be read this simply
+            "run: |\n  set +e\n  npm test | tee log\n  echo done", "run: |\n  set +o errexit\n  npm test | tee log\n  echo done",
+            'run: |\n  echo "n=`grep -cE "error|warning" log`" | tee f', 'run: echo "${X:-"a | b"}" | tee f', "run: |\n  cd x && ( npm ci\n  npm test | tee log\n  ) || true",
+            'run: |\n  echo "$(\n  grep -c "a | b" log\n  )" | tee f', "run: sudo -E echo x | tee f", "run: env A=1 echo x | tee f", "run: A=1 echo x | tee f",
+            "shell: ${{ matrix.shell }}\nrun: npm test | tee log", "shell: pwsh -File {0}\nrun: npm test | tee log",
         ):
             with self.subTest(run=run):
                 self.assertEqual(self.check(run), "")
         self.assertEqual(self.check("run: npm test | tee log", "defaults:\n  run:\n    shell: bash\n"), "")
         self.assertEqual(self.check("run: npm test | tee log", job="    continue-on-error: true\n"), "")
         self.assertEqual(self.check("run: npm test | tee log", runner="[self-hosted, windows]"), "")
+        self.assertEqual(self.check("run: npm test | tee log", runner="${{ matrix.os }}", job="    strategy:\n      matrix:\n        os: [windows-2025]\n"), "")
+
+    def test_the_advice_shows_the_failure_and_is_not_given_where_it_would_hide_it(self):
+        def ends(run, *shell):
+            with tempfile.TemporaryDirectory() as tmp:
+                return subprocess.run(["bash", *shell, "-c", run], cwd=tmp, capture_output=True).returncode
+        fail = "(echo FAIL; exit 3)"
+        for run, before, after in ((f"{fail} | tee log\necho done", 0, 3), (f"cd . && {fail} | tee log\necho done", 0, 3),
+                                   (f"{fail} | tee log && grep -q PASS log\necho done", 1, 0)):
+            with self.subTest(run=run):
+                self.assertEqual((ends(run, "-e"), ends(run, "-eo", "pipefail")), (before, after))
+
+    def test_a_file_that_is_no_workflow_does_not_stop_the_look_at_the_others(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            flows = pathlib.Path(tmp, ".github", "workflows")
+            flows.mkdir(parents=True)
+            (flows / "a.yml").write_text("on: [push\n")
+            (flows / "b.yml").write_text("- a list\n")
+            (flows / "c.yml").write_text("on: push\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: npm test | tee log\n")
+            done = subprocess.run(["bash", "-e", "-c", step("checks", "Pipelines that hide a failure")["run"]], cwd=tmp, text=True, capture_output=True)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual([word in done.stdout for word in ("a.yml could not", "b.yml could not", "c.yml,line=6::")], [True] * 3, done.stdout)
+
+    def test_the_step_can_not_fail_the_job(self):
+        self.assertIs(step("checks", "Pipelines that hide a failure")["continue-on-error"], True)
+
+    def test_without_python3_it_says_so_and_stays_green(self):
+        done = subprocess.run(["/bin/bash", "-e", "-c", step("checks", "Pipelines that hide a failure")["run"]], text=True, capture_output=True, env={"PATH": "/nowhere"})
+        self.assertEqual((done.returncode, "no python3" in done.stdout), (0, True), done.stdout + done.stderr)
 
     def test_without_pyyaml_it_says_so_and_stays_green(self):
         script = step("checks", "Pipelines that hide a failure")["run"].replace("import yaml", "import yaml_is_not_here")

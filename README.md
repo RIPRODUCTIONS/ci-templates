@@ -35,7 +35,7 @@ complete", in which case nothing was checked.
 | A finding in a merge conflict fix is reported under a path such as `b/src/x` | In `.gitleaks.toml` path rules, write `(?:^\|/)src/`, not `^src/` |
 | Binary files are read too: a history with very large ones scans slowly (60 MB took about 2 minutes) | Allow those paths in `.gitleaks.toml`, or raise `timeout-minutes` |
 | The scan ignores the runner's global git config, also `safe.directory` | The runner user must own the checkout |
-| A line such as `npm test \| tee log` in a step without pipefail gets a warning, never a red run: it passes when the command fails. Only that plain form is seen, in the repo's own `.github/workflows`; anything more involved, and scripts, are left alone | `shell: bash` if the failure must count, `\|\| true` if the step is meant not to block |
+| A line such as `npm test \| tee log` in a step without pipefail gets a warning, never a red run: it passes when the command fails. Only a line that is nothing but `command \| tee file` is seen, in the repo's own `.github/workflows`. A line with more after `tee` is left alone on purpose: in `npm test \| tee log && grep -q PASS log`, `shell: bash` would hide the failure. No warning does not mean that nothing is lost | `shell: bash` if the failure must count, `\|\| true` if the step is meant not to block |
 | It needs a Linux runner with `shellcheck`. The `tee` hint reads workflows with `python3` and PyYAML, and only says so when they are missing | `shellcheck: false`, `pipelines: false` |
 | Unlike the other templates it caches nothing, and has one concurrency group per ref | |
 
